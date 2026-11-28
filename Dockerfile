@@ -2,7 +2,8 @@
 #   docker build -t aisignx .
 #   docker run -d -p 5000:5000 -v aisignx-data:/data aisignx
 # All data (database, secret key, uploads, backups, logs) lives in the /data volume.
-# There are no default credentials: the setup wizard runs on the first visit.
+# There are no default credentials. Until an admin exists, the setup wizard opens only with the
+# one-time link the container prints at start (docker logs <container>).
 # See docs/docker.md.
 FROM python:3.12-slim
 
@@ -14,8 +15,9 @@ RUN apt-get update \
 
 WORKDIR /app
 
+# requirements.txt is a hashed lock (compiled from requirements.in by tools/lock-deps.ps1).
 COPY server/requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
+RUN pip install --no-cache-dir -r /app/requirements.txt --require-hashes
 
 COPY server/ /app/
 COPY docker/entrypoint.sh /app/docker/entrypoint.sh

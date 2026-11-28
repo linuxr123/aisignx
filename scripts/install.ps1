@@ -108,10 +108,11 @@ if (-not (Test-Path (Join-Path $Venv 'Scripts\python.exe'))) {
     & $pyExe @pyArgs
 }
 $vpy = Join-Path $Venv 'Scripts\python.exe'
-& $vpy -m pip install --quiet --upgrade pip
-& $vpy -m pip install --quiet -r (Join-Path $Server 'requirements.txt')
+# requirements-dev.txt is a hashed lock (tools\lock-deps.ps1): the server's packages plus pytest, so the tests run.
+# Every file pip downloads must match a pinned hash; pip is not upgraded separately (nothing unhashed from PyPI).
+& $vpy -m pip install --quiet --require-hashes -r (Join-Path $Server 'requirements-dev.txt')
 if ($LASTEXITCODE -ne 0) { throw 'Installing Python packages failed.' }
-Write-Ok 'Python packages installed'
+Write-Ok 'Python packages installed (with the test tools)'
 
 # --- Database ---------------------------------------------------------------
 Write-Step 'Creating / updating the database'
@@ -134,4 +135,4 @@ if ($checkOk) {
     Write-Host 'AiSignX is installed, but some optional programs are missing (see above).' -ForegroundColor Yellow
 }
 Write-Host "Start it with:  cd `"$Server`"; .venv\Scripts\flask --app wsgi serve"
-Write-Host 'Then open http://127.0.0.1:5000 to run the setup wizard.'
+Write-Host 'Then open http://localhost:5000/setup/ in a browser on this PC to run the setup wizard.'

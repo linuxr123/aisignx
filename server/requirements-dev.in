@@ -1,0 +1,7 @@
+# Test and audit tools for developers. Never installed on a server.
+# requirements-dev.txt is compiled from this file: powershell -File tools\lock-deps.ps1
+# The constraint keeps the runtime libraries at the same versions as requirements.txt.
+-r requirements.in
+-c requirements.txt
+pytest>=8.0
+pip-audit>=2.7

@@ -130,9 +130,10 @@ fi
 # --- Python environment -----------------------------------------------------
 step "Setting up the Python environment"
 [[ -x "$VENV/bin/python" ]] || "$PY" -m venv "$VENV"
-"$VENV/bin/python" -m pip install --quiet --upgrade pip
-"$VENV/bin/python" -m pip install --quiet -r "$SERVER/requirements.txt"
-ok "Python packages installed"
+# requirements-dev.txt is a hashed lock (tools/lock-deps.ps1): the server's packages plus pytest, so the tests run.
+# Every file pip downloads must match a pinned hash; pip is not upgraded separately (nothing unhashed from PyPI).
+"$VENV/bin/python" -m pip install --quiet --require-hashes -r "$SERVER/requirements-dev.txt"
+ok "Python packages installed (with the test tools)"
 
 # --- Database and final check -----------------------------------------------
 step "Creating / updating the database"
@@ -146,4 +147,4 @@ else
   printf '\n\033[33mAiSignX is installed, but some optional programs are missing (see above).\033[0m\n'
 fi
 echo "Start it with:  cd \"$SERVER\" && .venv/bin/flask --app wsgi serve"
-echo "Then open http://127.0.0.1:5000 to run the setup wizard."
+echo "Then open http://localhost:5000/setup/ in a browser on this computer to run the setup wizard."

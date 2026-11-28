@@ -1,0 +1,20 @@
+# Runtime libraries for the AiSignX server, as version ranges.
+# This is the file to edit. requirements.txt is compiled from it, with exact pins and hashes:
+#   powershell -File tools\lock-deps.ps1
+# Test tools are in requirements-dev.in.
+Flask>=3.1,<4
+Flask-SQLAlchemy>=3.1,<4
+Flask-Migrate>=4.0,<5
+Flask-Login>=0.6.3,<1
+Flask-WTF>=1.2,<2
+email-validator>=2.0,<3
+python-dotenv>=1.0,<2
+tzdata>=2024.1
+Pillow>=10.1
+waitress>=3.0,<4
+feedparser>=6.0,<7
+segno>=1.6,<2
+# 48.0.1 is the first release free of the advisories pip-audit reports for 45.x (bundled OpenSSL and others).
+cryptography>=48.0.1,<51
+# Version checks in updates/, downloads/ and provision/.
+packaging>=23.0
