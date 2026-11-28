@@ -258,12 +258,31 @@ On the display page the **Device agent** card and the display's **Edit** form (*
 section) control what an app may do. Every switch is off by default, an admin sets them, and
 every command is audited. The app reports what it can do; the page disables the rest.
 
+**Each screen sees only its own options.** After its first report the server knows what a
+screen runs (Windows app, Android app, Linux app, or a plain browser). The Edit form and the
+display page then show only what that client can use:
+
+- **Browser:** no Lock player, unlock PIN, watchdog or Device agent. Install the Windows or
+  Android app to get them.
+- **Linux app** (best effort): Lock player, PIN, Restart the player and Collect logs. No
+  watchdog, reboot, startup or update.
+- **Android app:** everything except the privileged agent and automatic sign-in.
+- **Windows app:** everything, including the privileged agent and automatic sign-in.
+- A screen that has not reported yet shows every option.
+
+A hidden switch keeps its value when the form is saved. If one is still on, the Edit form and
+the display page say so, and the Edit form offers **Turn these off**. Bulk edit leaves out a
+switch that none of the selected screens can use. On Android, **How the player runs** warns when
+auto-start is on but Android would block the start after a reboot (the app needs **Display over
+other apps**, or use Home app mode); see [android-kiosk.md](android-kiosk.md). This is
+unit-tested only.
+
 | Command | Windows app | Android app |
 |---|---|---|
 | Restart the player, Collect logs | yes | yes |
 | Watchdog (restart a crashed or hung player) | scheduled task, about a minute | escalation inside the app |
 | Reboot the device | yes (`shutdown /r /t 30`) | Device Owner only |
-| Startup (autostart, run as the Windows shell) | yes; shell mode Windows only | autostart on or off; shell mode is refused |
+| Startup (autostart, run as the shell) | yes; shell mode Windows only | autostart on or off; shell means the app becomes the Home app (switching back to app is refused while Lock player holds Home as Device Owner) |
 | Update the app | silent installer | silent as Device Owner, otherwise Android asks a person |
 
 Reboot, startup and update are signed commands that the app checks against the server's

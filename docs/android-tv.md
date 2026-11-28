@@ -61,6 +61,20 @@ mouse still left the player. From app 3.0.6, turning **Lock player** on in such 
 Home button comes back to the player; leaving needs the hidden exit and the unlock PIN (below). The first time, Android may ask which Home
 app to use: choose AiSignX and **Always**. This is covered by unit tests only; it has not been confirmed on a Shield (checklist M8).
 
+## Starting after a reboot (auto-start)
+
+The reliable way is **Use as Home app** (or Lock player, above). With only **Application with auto-start**, Android 10
+and newer block the start unless the app may **Display over other apps**. From app 3.0.12 the app asks for it once, but
+many TV boxes have no settings page for it. Then grant it from a PC with adb:
+
+```
+adb connect <tv-ip>:5555
+adb shell appops set com.aisignx.player SYSTEM_ALERT_WINDOW allow
+```
+
+The app then reports `boot_start` as `allowed` instead of `needs_permission` (diagnostics, `agent.startup`).
+Not yet tried on a TV box: only the rules are unit-tested.
+
 ## Leaving the player (the hidden exit)
 
 The player hides its way out so a passer-by cannot leave it. Use whichever your device has:

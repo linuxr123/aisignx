@@ -53,6 +53,38 @@ the one-click server update. Nothing here has been run on a real PC yet. Docker 
   runs as admin reads only `AISIGNX_*` keys. Cookies are Secure unless LAN HTTP is "full". New System checks: the program folder
   is not writable by the running account, the service account, the ffmpeg version, certificate days left.
 
+## The server's own certificate authority (decided 2026-11-28)
+
+Every install makes its **own** private certificate authority (CA) on first start, and its HTTPS certificate is issued from
+that CA. Nothing is shared between installs, and nothing comes from the publisher: the owner's code-signing certificate is a
+different thing and is not used for HTTPS.
+
+- **Where:** the CA key and the server key live in the data folder (`tls\`), readable only by the server and administrators.
+  No passphrase, so the server starts by itself after a reboot. Only the public CA certificate ever leaves the server.
+- **Clients trust the CA, not one certificate.** The server can then renew or replace its certificate (new name, new IP,
+  expiry) without disconnecting screens. The CA lives for 10 years; the server certificate for about a year and is renewed
+  automatically.
+- **How each client gets it:** the QR code, the install link and the generated Windows and Linux set-up scripts carry the
+  CA's SHA-256 fingerprint. The client downloads `/ca.crt` from the server and installs it only if the fingerprint matches.
+  - Windows (set-up script): imported into the PC's trusted roots, so the player, the agent and Edge or Chrome on that PC
+    trust the server.
+  - Android as Device Owner: installed silently (DevicePolicyManager.installCaCert), so the app and Chrome trust it.
+  - Android without Device Owner (phones, TV boxes): the app trusts it itself (Android does not let an app install a CA for
+    the whole device).
+  - Linux (set-up script): added to the system's trusted certificates.
+  - Admin PCs: an optional **Download certificate** button (System > HTTPS) and a one-line command.
+- **What stays plain HTTP:** the APK download in the tablet's factory-reset QR (Android's own setup fetches it before any of
+  our code is on the device; it is checked against the checksum in the QR), and the health check.
+- **Existing screens** that pinned a certificate keep working: the old certificate stays in use until they have learned the
+  CA (the server offers the CA to paired apps over the existing pinned connection).
+- **A company CA or a bought certificate** can still be imported on System > HTTPS; then the server does not use its own.
+
+## Docker
+
+The image gets the same HTTPS by default: on first start the container makes its CA and certificate in the `/data` volume
+(kept across upgrades) and serves HTTPS on port 8443, with the restricted plain HTTP on 5000. The setup link in the log is an
+https:// link. The Caddy profile stays for a real domain with a Let's Encrypt certificate.
+
 ## Upgrades and rollback
 
 Setup installs the new version beside the running one, stops the service, checks free space, and refuses a non-SQLite database
@@ -86,6 +118,10 @@ shown only when a release key is built in and the helper exists.
 | 6 | Explicit env file; `service_entry` (migrate, certificate, setup link, serve) | 0.75 |
 | 7 | Spike, then cheroot with TLS (gate) | 1 |
 | 8 | Listener roles (restricted HTTP) and cookie policy | 0.75 |
+| 8a | The server's own CA: create it, issue and renew the server certificate, `/ca.crt`, fingerprint on System > HTTPS | 1 |
+| 8b | CA fingerprint in the QR code, install link and set-up scripts; Windows and Linux scripts install the CA | 1 |
+| 8c | Android 3.0.13: fetch and trust the CA (silent install as Device Owner); Windows app trusts the CA | 1.5 |
+| 8d | Docker: HTTPS by default on 8443, certificate in `/data`, compose and docs | 0.5 |
 | 9 | Pinned sources and a verified download cache | 0.5 |
 | 10 | Build the runtime bundle | 1 |
 | 11 | Run the whole test suite on the bundled runtime | 0.5 |
@@ -101,7 +137,8 @@ shown only when a release key is built in and the helper exists.
 | 21 | Docs and testing checklist | 0.75 |
 | 22 | Owner trials on clean PCs (Windows 10 and 11, Server 2022, the Galaxy Tab and the Shield) | 1.5 |
 
-About 18 working days in all. Steps 1 to 4 are useful on their own and ship first.
+About 22 working days in all. Steps 1 to 3 are done (see CHANGELOG). Steps 6 to 8d give HTTPS out of the box on any
+install, before the setup program exists.
 
 ## Risks
 

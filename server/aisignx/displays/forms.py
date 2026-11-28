@@ -121,18 +121,24 @@ class DisplayForm(FlaskForm):
     agent_allow_startup = BooleanField("Allow changing the startup settings from this page (signed command)")
     agent_allow_update = BooleanField("Allow pushing app updates from this page (signed command)")
 
+    # Shown only when a switch this screen's client cannot use is still on (platform.hidden_on).
+    turn_off_unused = BooleanField("Turn these off")
+
     KIOSK_FIELDS = ("allow_input", "group_controls", "unlock_pin", "clear_pin", "kiosk_lock",
                     "resume_after_min", "agent_watchdog", "agent_allow_restart",
-                    "agent_allow_logs", "agent_allow_reboot", "agent_allow_startup", "agent_allow_update")
+                    "agent_allow_logs", "agent_allow_reboot", "agent_allow_startup", "agent_allow_update",
+                    "turn_off_unused")
 
-    def __init__(self, *args, admin: bool = False, has_pin: bool = False, **kwargs):
+    def __init__(self, *args, admin: bool = False, has_pin: bool = False, hide=(), **kwargs):
+        """`hide`: admin fields the screen's client cannot use (platform.hidden_fields). They are
+        removed, like the admin fields for an editor, so saving keeps their stored values."""
         super().__init__(*args, **kwargs)
         self.playlist.choices = playlist_choices()
         self.group.choices = group_choices()
         self.is_admin_form = admin
         self.has_pin = has_pin
-        if not admin:
-            for name in self.KIOSK_FIELDS:
+        for name in (self.KIOSK_FIELDS if not admin else hide):
+            if name in self:
                 delattr(self, name)
 
     def validate(self, extra_validators=None) -> bool:
@@ -143,11 +149,11 @@ class DisplayForm(FlaskForm):
         elif self.dim_from.data and self.dim_from.data == self.dim_to.data:
             self.dim_to.errors = [*self.dim_to.errors, "The two times must differ."]
             ok = False
-        if self.is_admin_form and self.clear_pin.data and self.unlock_pin.data:
+        if "clear_pin" in self and self.clear_pin.data and self.unlock_pin.data:
             self.unlock_pin.errors = [*self.unlock_pin.errors,
                                       "Either remove the PIN or set a new one."]
             ok = False
-        if self.is_admin_form and self.kiosk_lock.data:
+        if "kiosk_lock" in self and self.kiosk_lock.data:
             # A locked player without a PIN could never be left on the device.
             pin_after = ((self.has_pin and not self.clear_pin.data)
                          or bool(self.unlock_pin.data))

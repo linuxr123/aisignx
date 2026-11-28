@@ -84,13 +84,13 @@
   </dl>
 </div></div>
 </div>
-{{ settings_card(display, pin_set, current_user.is_admin, unlock_form) }}
+{{ settings_card(display, pin_set, current_user.is_admin, unlock_form, feat, unused_on) }}
 </div>
 <div class="col-xl-6">
 {% if display.is_paired or has_screenshot %}{{ screenshot_card(display, has_screenshot, screenshot_pending) }}{% endif %}
 <div data-live="device">
-{{ agent_card(display, agent_caps, agent_cmds, current_user.is_admin, action_form, app_update, (diag.shell.name if diag and diag.shell else '')) }}
-{{ privileged_card(display, priv, current_user.is_admin, action_form, autologin_form) }}
+{{ agent_card(display, agent_caps, agent_cmds, current_user.is_admin, action_form, app_update, pf_key, feat) }}
+{% if "privileged" in feat or priv.enrolled or priv.requests %}{{ privileged_card(display, priv, current_user.is_admin, action_form, autologin_form) }}{% endif %}
 {{ playback_card(support, diag) }}
 </div>
 <div class="card mb-4"><div class="card-body">

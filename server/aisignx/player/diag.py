@@ -82,6 +82,7 @@ def _size(value):
 
 
 MAX_SUPPORT = 20
+BOOT_START = ("home", "allowed", "needs_permission", "off")
 
 
 def _bool(value) -> bool | None:
@@ -99,7 +100,9 @@ def _agent(value) -> dict | None:
         "last_update_error": lambda x: _str(x, 120),
         "signer": lambda x: x.lower() if isinstance(x, str) and re.fullmatch(r"[0-9a-fA-F]{64}", x) else None,
         "startup": lambda x: _obj(x, {"autostart": _bool, "mode": lambda m: m if m in ("app", "shell") else None,
-                                      "shell_capable": _bool}),
+                                      "shell_capable": _bool,
+                                      # Android: will the app really start after a reboot (newer apps only)
+                                      "boot_start": lambda b: b if b in BOOT_START else None}),
         "watchdog": _bool, "restarts_1h": _int, "gave_up": _bool, "last_restart_ms": _int,
     })
 

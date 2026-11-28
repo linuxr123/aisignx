@@ -54,26 +54,34 @@
         <p class="form-text mt-n2">Only for a screen in a group with synchronized playback. On: next, previous, fast forward, rewind and pause on this screen move every screen of the group. Off: they move this screen only, and it rejoins the group after the time below. The screen follows the group either way.</p>
         {{ field(form.resume_after_min) }}
         <p class="form-text mt-n2">A paused screen always resumes after this time.</p>
+        {% if "kiosk_lock" in form %}
         {{ field(form.kiosk_lock) }}
         <p class="form-text mt-n2">{{ pf.lock_help }}</p>
         {{ field(form.unlock_pin) }}
         <p class="form-text mt-n2">{{ pf.pin_help }} Blank keeps the current PIN ({{ "set" if pin_set else "none set" }}).</p>
         {% if pin_set %}{{ field(form.clear_pin) }}{% endif %}
+        {% endif %}
+        {% if unused_on %}
+        <div class="alert alert-warning py-2 small mb-0" data-unused-on>
+          On, but this client cannot use {{ "it" if unused_on|length == 1 else "them" }}: {{ unused_on|join(", ") }}. Saving keeps {{ "it" if unused_on|length == 1 else "them" }} as {{ "it is" if unused_on|length == 1 else "they are" }}.
+          {% if "turn_off_unused" in form %}{{ field(form.turn_off_unused) }}{% endif %}
+        </div>
+        {% endif %}
         {% else %}
-        <p class="text-body-secondary mb-0">Controls: {{ "on" if display.allow_input else "off" }} &middot; Group controls: {{ "on" if display.group_controls else "off" }} &middot; Lock: {{ "on" if display.kiosk_lock else "off" }} &middot; Resume after: {{ (display.resume_after_s or 300) // 60 }} min &middot; Unlock PIN: {{ "set" if pin_set else "not set" }} &middot; admins only</p>
+        <p class="text-body-secondary mb-0">Controls: {{ "on" if display.allow_input else "off" }} &middot; Group controls: {{ "on" if display.group_controls else "off" }}{% if "lock" in feat %} &middot; Lock: {{ "on" if display.kiosk_lock else "off" }}{% endif %} &middot; Resume after: {{ (display.resume_after_s or 300) // 60 }} min{% if "lock" in feat %} &middot; Unlock PIN: {{ "set" if pin_set else "not set" }}{% endif %} &middot; admins only</p>
         {% endif %}
       </div></div>
-      {% if form.is_admin_form %}
+      {% set agent_fields = ["agent_watchdog", "agent_allow_restart", "agent_allow_logs", "agent_allow_reboot", "agent_allow_startup", "agent_allow_update"]|select("in", form)|list %}
+      {% if form.is_admin_form and agent_fields %}
       <div class="card edit-card"><div class="card-body">
         <h2 class="edit-card-title">{{ icon("cpu", 16) }} {{ pf.label }} settings: device agent</h2>
+        {% if "agent_watchdog" in form %}
         {{ field(form.agent_watchdog) }}
         <p class="form-text mt-n2">{{ pf.watchdog_help }}</p>
-        {{ field(form.agent_allow_restart) }}
-        {{ field(form.agent_allow_logs) }}
+        {% endif %}
+        {% for name in ["agent_allow_restart", "agent_allow_logs"] if name in form %}{{ field(form[name]) }}{% endfor %}
         <p class="form-text mt-n2">{{ pf.agent_help }}</p>
-        {{ field(form.agent_allow_reboot) }}
-        {{ field(form.agent_allow_startup) }}
-        {{ field(form.agent_allow_update) }}
+        {% for name in ["agent_allow_reboot", "agent_allow_startup", "agent_allow_update"] if name in form %}{{ field(form[name]) }}{% endfor %}
         <p class="form-text mt-n2 mb-0">These let an admin press the buttons on the display page. The app must also support them (the display page shows what each screen reports). Everything is recorded in the audit log.</p>
       </div></div>
       {% endif %}

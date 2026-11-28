@@ -11,7 +11,8 @@
 {%- else %}&mdash;{% endif -%}
 {%- endmacro %}
 
-{% macro settings_card(display, pin_set, can_unlock=false, unlock_form=none) %}
+{% macro settings_card(display, pin_set, can_unlock=false, unlock_form=none, feat=none, unused_on=()) %}
+{% set has_lock = feat is none or "lock" in feat %}
 {% set orientations = {0: "Landscape", 90: "Portrait (90°)", 180: "Landscape upside down", 270: "Portrait (270°)"} %}
 {% set fits = {"fit": "Fit (letterbox)", "fill": "Fill (crop)", "stretch": "Stretch"} %}
 <div class="card mb-4"><div class="card-body">
@@ -35,12 +36,17 @@
     <dd class="col-sm-8">{{ "Move the whole group" if display.group_controls else "This screen only" }}</dd>
     <dt class="col-sm-4">Resume after pause</dt>
     <dd class="col-sm-8">{{ (display.resume_after_s or 300) // 60 }} min</dd>
+    {% if has_lock %}
     <dt class="col-sm-4">Lock player</dt>
     <dd class="col-sm-8">{{ "Locked" if display.kiosk_lock else "Off" }}</dd>
     <dt class="col-sm-4">Unlock PIN</dt>
     <dd class="col-sm-8">{{ "Set" if pin_set else "Not set" }}</dd>
+    {% endif %}
   </dl>
-  {% if can_unlock and unlock_form and display.kiosk_lock and display.is_paired %}
+  {% if unused_on %}
+  <p class="small text-warning-emphasis mt-2 mb-0" data-unused-on>On, but this screen's client cannot use {{ "it" if unused_on|length == 1 else "them" }}: {{ unused_on|join(", ") }}. {% if can_unlock %}Edit the display to turn {{ "it" if unused_on|length == 1 else "them" }} off.{% else %}An admin can turn {{ "it" if unused_on|length == 1 else "them" }} off.{% endif %}</p>
+  {% endif %}
+  {% if has_lock and can_unlock and unlock_form and display.kiosk_lock and display.is_paired %}
   <form method="post" class="d-flex flex-wrap align-items-center gap-2 mt-3" data-unlock-form
         action="{{ url_for('displays.unlock', display_id=display.id) }}">
     {{ unlock_form.hidden_tag() }}
@@ -95,9 +101,12 @@
 {% endif %}
 {% endmacro %}
 
-{% macro agent_card(display, caps, cmds, is_admin, action_form, app_update=none, platform='') %}
-{# The device agent: what this screen's app reports, buttons for admins, the last commands. #}
-{% if display.is_paired and (display.agent_watchdog or display.agent_allow_restart or display.agent_allow_logs or display.agent_allow_reboot or display.agent_allow_startup or display.agent_allow_update or caps) %}
+{% macro agent_card(display, caps, cmds, is_admin, action_form, app_update=none, platform='', feat=none) %}
+{# The device agent: what this screen's app reports, buttons for admins, the last commands.
+   `platform` is platform.of_diag(); `feat` what that client can use (platform.FEATURES). #}
+{% set feat = feat if feat is not none else ["watchdog", "restart", "logs", "reboot", "startup", "update"] %}
+{% set agent_feat = feat|select("in", ["watchdog", "restart", "logs", "reboot", "startup", "update"])|list %}
+{% if display.is_paired and agent_feat and (display.agent_watchdog or display.agent_allow_restart or display.agent_allow_logs or display.agent_allow_reboot or display.agent_allow_startup or display.agent_allow_update or caps) %}
 <div class="card mb-4"><div class="card-body">
   <h2 class="h5">Device agent</h2>
   {% if caps %}
@@ -110,7 +119,7 @@
   {% endif %}
   {% if is_admin %}
   <div class="d-flex flex-wrap gap-2 mb-2">
-    {% for act, label, setting, cap, ask in [("restart_player", "Restart the player", display.agent_allow_restart, caps.can_restart, ""), ("collect_logs", "Collect logs", display.agent_allow_logs, caps.can_collect_logs, ""), ("reboot_device", "Reboot the device", display.agent_allow_reboot, caps.can_reboot, "Reboot this device now? The screen goes dark for a minute or two.")] %}
+    {% for act, label, setting, cap, ask, need in [("restart_player", "Restart the player", display.agent_allow_restart, caps.can_restart, "", "restart"), ("collect_logs", "Collect logs", display.agent_allow_logs, caps.can_collect_logs, "", "logs"), ("reboot_device", "Reboot the device", display.agent_allow_reboot, caps.can_reboot, "Reboot this device now? The screen goes dark for a minute or two.", "reboot")] if need in feat %}
     <form method="post" action="{{ url_for('displays.agent_command', display_id=display.id, action=act) }}"{% if ask %} data-confirm="{{ ask }}"{% endif %}>
       {{ action_form.hidden_tag() }}
       <button class="btn btn-outline-secondary" type="submit" {% if not (setting and cap) %}disabled{% endif %}
@@ -118,9 +127,9 @@
     </form>
     {% endfor %}
   </div>
-  {% if display.agent_allow_startup or caps.can_set_startup %}
+  {% if "startup" in feat and (display.agent_allow_startup or caps.can_set_startup) %}
   {% set su = caps.startup if caps.startup is mapping else {} %}
-  {% set win = platform == "electron" %}
+  {% set win = platform == "windows" %}
   {% set now = "shell" if su.mode == "shell" else ("autostart" if su.autostart else ("app" if su.mode == "app" else "")) %}
   {% set can = display.agent_allow_startup and caps.can_set_startup %}
   <form method="post" action="{{ url_for('displays.agent_command', display_id=display.id, action='set_startup') }}"
@@ -136,14 +145,21 @@
     <div class="form-check mb-1">
       <input class="form-check-input" type="radio" name="run_as" id="run-as-{{ val }}" value="{{ val }}" {% if now == val %}checked{% endif %} {% if blocked or not can %}disabled{% endif %}>
       <label class="form-check-label" for="run-as-{{ val }}"><strong>{{ title }}</strong>
-        <span class="d-block small text-body-secondary">{{ text }}{% if blocked %} Not available on this screen.{% endif %}</span></label>
+        <span class="d-block small text-body-secondary">{{ text }}{% if blocked %} Not available on this screen.{% endif %}</span>
+        {% if val == "autostart" and platform == "android" %}
+        {% if su.boot_start == "needs_permission" %}
+        <span class="d-block small text-warning-emphasis" data-boot-start="needs_permission">Android will not start the app after a reboot until "Display over other apps" is allowed on the device (Settings &gt; Apps &gt; AiSignX Player &gt; Display over other apps). Or use Home app mode. A TV box without that page: <code>adb shell appops set com.aisignx.player SYSTEM_ALERT_WINDOW allow</code> (<code>com.aisignx.player.debug</code> for a debug build).</span>
+        {% elif su.boot_start not in ("home", "allowed", "off") %}
+        <span class="d-block small text-body-secondary" data-boot-start="unknown">On Android 10 and later, auto-start may not work without the "Display over other apps" permission or Home app mode. A newer app reports this.</span>
+        {% endif %}
+        {% endif %}</label>
     </div>
     {% endfor %}
     <button class="btn btn-sm btn-outline-secondary mt-1" type="submit"
         {% if not can %}disabled title="{% if not display.agent_allow_startup %}Switched off for this display (Edit > Device agent){% else %}This screen's app cannot do this{% endif %}"{% endif %}>Apply</button>
   </form>
   {% endif %}
-  {% if app_update or display.agent_allow_update %}
+  {% if "update" in feat and (app_update or display.agent_allow_update) %}
   <div class="mb-3">
     {% if app_update %}
     <form method="post" action="{{ url_for('displays.agent_command', display_id=display.id, action='update_app') }}" class="d-flex flex-wrap align-items-center gap-2"

@@ -180,6 +180,24 @@ preference is removed when it is switched off). The tablet reports the run mode 
 is `shell` while the app is the Home app (Use as Home app on, or the lockdown engaged), else `app`;
 `shell_capable` is always `true`.
 
+**Application with auto-start on Android 10 and newer.** Android blocks an app that starts itself after a reboot,
+unless the app may **Display over other apps**, is Device Owner, or is the Home app. From app 3.0.12 the tablet
+reports `boot_start` in `diag.agent.startup`:
+
+| `boot_start` | Meaning |
+|---|---|
+| `home` | The app is the Home app (Shell, or the lockdown holds it): it starts at boot. |
+| `allowed` | Auto-start is on and Android lets the app start itself (permission granted, Device Owner, or Android 9 or older). |
+| `needs_permission` | Auto-start is on, but Android will block the start: **Display over other apps** is missing. |
+| `off` | Auto-start is off. |
+
+When the web page turns auto-start on and the permission is missing, the tablet shows a short explanation once and
+then opens Android's settings page for it. Turn it on for AiSignX Player and press Back. It asks only once per
+change; later, use **Allow start after reboot** on the Setup screen. A Device Owner tablet needs nothing. On a
+device without that settings page (many TV boxes), grant it from a PC with
+`adb shell appops set com.aisignx.player SYSTEM_ALERT_WINDOW allow`. Only the rules are unit-tested; this has not
+been tried on a device yet.
+
 **Lock player decides.** With Lock player on (Device Owner), the lockdown always keeps the app as the Home app.
 Asking for Application mode then is **refused** (the command fails with "Lock player is on: it keeps this app as
 the Home app. Turn Lock player off first") and nothing is changed, not even the auto-start part of that command.

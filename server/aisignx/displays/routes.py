@@ -124,7 +124,9 @@ def detail(display_id: int):
     version = build_manifest(display, ctx.now, ctx)["version"] if display.is_paired else None
     week = split_by_day(week_segments(display, ctx.now, 7, ctx), ctx.tz)
     diag = options.parse_diag(display.diagnostics)
+    pf_key = platform.of_diag(diag)
     return render_template("displays/detail.html", display=display,
+                           pf_key=pf_key, feat=platform.features(pf_key), unused_on=platform.hidden_on(display, pf_key),
                            state=service.states([display])[display.id],
                            labels=service.STATE_LABELS, live=service.is_live(display.id),
                            manifest_version=version, res=resolve(display, ctx.now, ctx),
@@ -150,14 +152,18 @@ def detail(display_id: int):
 def edit(display_id: int):
     display = _get_display_or_404(display_id)
     # not obj=: "playlist"/"group" would read the relationships
-    form = DisplayForm(admin=current_user.is_admin, has_pin=bool(display.unlock_pin_hash))
     pf_key = platform.of_display(display)
     pf = platform.words(pf_key)
+    # Only what this screen's client can use is on the form; the rest keeps its stored value.
+    unused_on = platform.hidden_on(display, pf_key)
+    hide = platform.hidden_fields(pf_key) | (set() if unused_on else {"turn_off_unused"})
+    form = DisplayForm(admin=current_user.is_admin, has_pin=bool(display.unlock_pin_hash), hide=hide)
     if form.is_admin_form:        # the same switch is worded for the system the screen runs
         for field, key in (("kiosk_lock", "lock"), ("agent_watchdog", "watchdog"), ("agent_allow_restart", "restart"),
                            ("agent_allow_logs", "logs"), ("agent_allow_reboot", "reboot"), ("agent_allow_startup", "startup"),
                            ("agent_allow_update", "update")):
-            getattr(form, field).label.text = pf[key]
+            if field in form:
+                form[field].label.text = pf[key]
     if request.method == "GET":
         _prefill(form, display)
     if form.validate_on_submit():
@@ -177,21 +183,18 @@ def edit(display_id: int):
         display.dim_level = form.dim_level.data if form.dim_level.data is not None else display.dim_level
         pin_changed = False
         if form.is_admin_form:
-            display.allow_input = bool(form.allow_input.data)
-            display.group_controls = bool(form.group_controls.data)
-            display.kiosk_lock = bool(form.kiosk_lock.data)
-            display.agent_watchdog = bool(form.agent_watchdog.data)
-            display.agent_allow_restart = bool(form.agent_allow_restart.data)
-            display.agent_allow_logs = bool(form.agent_allow_logs.data)
-            display.agent_allow_reboot = bool(form.agent_allow_reboot.data)
-            display.agent_allow_startup = bool(form.agent_allow_startup.data)
-            display.agent_allow_update = bool(form.agent_allow_update.data)
+            for name in _SWITCHES:
+                if name in form:            # a switch the client cannot use is not on the form
+                    setattr(display, name, bool(form[name].data))
+            if "turn_off_unused" in form and form.turn_off_unused.data:
+                for name in hide & set(platform.SWITCH_FEATURE):
+                    setattr(display, name, False)
             if form.resume_after_min.data is not None:
                 display.resume_after_s = form.resume_after_min.data * 60
-            if form.clear_pin.data:
+            if "clear_pin" in form and form.clear_pin.data:
                 pin_changed = display.unlock_pin_hash is not None
                 options.clear_unlock_pin(display)
-            elif form.unlock_pin.data:
+            elif "unlock_pin" in form and form.unlock_pin.data:
                 options.set_unlock_pin(display, form.unlock_pin.data)
                 pin_changed = True
         changed = [k for k, v in _snapshot(display).items() if before[k] != v]
@@ -206,7 +209,12 @@ def edit(display_id: int):
         flash("Display saved.", "success")
         return _detail(display)
     return render_template("displays/form.html", form=form, display=display, pf=pf, pf_key=pf_key,
+                           feat=platform.features(pf_key), unused_on=unused_on,
                            pin_set=bool(display.unlock_pin_hash))
+
+
+_SWITCHES = ("allow_input", "group_controls", "kiosk_lock", "agent_watchdog", "agent_allow_restart",
+             "agent_allow_logs", "agent_allow_reboot", "agent_allow_startup", "agent_allow_update")
 
 
 _AUDITED_FIELDS = ("name", "playlist_id", "group_id", "location", "description", "orientation",
@@ -235,15 +243,9 @@ def _prefill(form: DisplayForm, display: Display) -> None:
     form.dim_from.data = display.dim_from or ""
     form.dim_to.data = display.dim_to or ""
     if form.is_admin_form:
-        form.allow_input.data = display.allow_input  # the PIN is never prefilled
-        form.group_controls.data = display.group_controls
-        form.kiosk_lock.data = display.kiosk_lock
-        form.agent_watchdog.data = display.agent_watchdog
-        form.agent_allow_restart.data = display.agent_allow_restart
-        form.agent_allow_logs.data = display.agent_allow_logs
-        form.agent_allow_reboot.data = display.agent_allow_reboot
-        form.agent_allow_startup.data = display.agent_allow_startup
-        form.agent_allow_update.data = display.agent_allow_update
+        for name in _SWITCHES:  # the PIN is never prefilled
+            if name in form:
+                form[name].data = getattr(display, name)
         form.resume_after_min.data = max(1, (display.resume_after_s or 300) // 60)
 
 

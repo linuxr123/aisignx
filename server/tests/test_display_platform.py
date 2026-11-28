@@ -14,10 +14,11 @@ AND = {"ua": "Mozilla/5.0 (Linux; Android 13; SM-T500) AppleWebKit/537.36 Chrome
 LIN = {"ua": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Electron/30", "shell": {"name": "electron", "version": "3.5.0"}}
 BROWSER = {"ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/124 Safari/537.36"}
 LINUX_BROWSER = {"ua": "Mozilla/5.0 (X11; Linux x86_64) Firefox/125.0"}
+ANDROID_BROWSER = {"ua": "Mozilla/5.0 (Linux; Android 13; SM-T500) AppleWebKit/537.36 Chrome/120 Safari/537.36"}
 
 
 @pytest.mark.parametrize("diag,key", [(WIN, "windows"), (AND, "android"), (LIN, "linux"), (BROWSER, "browser"),
-                                      (LINUX_BROWSER, "browser"), ({}, "unknown"), (None, "unknown"), ({"ua": ""}, "unknown")])
+                                      (LINUX_BROWSER, "browser"), (ANDROID_BROWSER, "browser"),({}, "unknown"), (None, "unknown"), ({"ua": ""}, "unknown")])
 def test_the_system_is_worked_out_from_what_the_player_reported(diag, key):
     assert platform.of_diag(diag) == key
 
@@ -48,8 +49,8 @@ def _display(app, paired_display, diag):
 @pytest.mark.parametrize("diag,title,needle", [
     (WIN, "Windows settings", "Restart the PC"),
     (AND, "Android settings", "Reboot the device"),
-    (LIN, "Linux settings", "Reboot the machine"),
-    (BROWSER, "Browser settings", "apps only"),
+    (LIN, "Linux settings", "best effort"),
+    (BROWSER, "Browser settings", "cannot be locked or controlled"),
     ({}, "Device settings", "Reboot the device"),
 ])
 def test_the_edit_page_uses_the_words_of_the_screens_system(app, admin, paired_display, diag, title, needle):

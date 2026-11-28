@@ -44,6 +44,22 @@ Done since the last plan: the device agent and watchdog, signed commands, the Wi
 ### Fixed 2026-11-14
 - Videos whose MP4 index is at the end of the file (e.g. "sample-10s") stalled on Android and Windows. Uploads are now rewritten with the index at the front (lossless), and the existing file was fixed.
 
+## Unreleased: Options per client type, Android auto-start (3.0.12)
+
+### Changed
+- **Each screen shows only its own options.** The Edit page and the display page now show only what the screen's client can
+  use: a plain browser gets no lock, PIN, watchdog or device-agent switches; automatic sign-in and the privileged agent are
+  Windows only; the Linux app gets lock, PIN, restart and logs. A screen that has not reported yet shows everything. Saving
+  keeps the value of a hidden switch; one that is still on is flagged, and the Edit page offers **Turn these off**. Bulk edit
+  leaves out switches none of the selected screens can use. Chrome on an Android tablet without the app now counts as a
+  browser. Unit-tested only.
+- **Android 3.0.12: auto-start after a reboot.** Android 10 and later block an app from opening itself after a reboot, so
+  "Application with auto-start" often did nothing on phones and tablets. When auto-start is turned on, the app now asks
+  once for **Display over other apps**, which lets it start; the Setup screen has an **Allow start after reboot** button,
+  and TV boxes without that settings page get an adb command (docs/android-tv.md). The app reports
+  `agent.startup.boot_start` (home, allowed, needs_permission, off) and the display page warns when auto-start would be
+  blocked. Home app mode counts only once the app really is the default launcher. Unit-tested; not yet tried on a device.
+
 ## Unreleased: Server security (installer plan steps 1-3)
 
 The plan for a signed one-click server setup program and server update is in
