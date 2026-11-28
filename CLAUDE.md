@@ -48,7 +48,7 @@ server/
     alerts/  audit/  backup/  pop/  system/
     https/            # TLS certificate (self-signed or bought), nginx configuration, System > HTTPS page
     templates/  static/
-  migrations/         # Alembic, 0001 to 0021
+  migrations/         # Alembic, 0001 to 0029
   tests/
   requirements.txt
   wsgi.py
@@ -67,7 +67,7 @@ docs/
 6. **Operations:** done (backup and restore, alerts, audit log, proof of play, API tokens, Docker, HTTPS guide, server installers, Downloads page, update check).
 7. **Later:** plugins are done (clock, weather, radar, RSS, stocks, YouTube, image library). Multiple sites and SSO are on hold.
 
-Planned, not built: one-click server update (needs a privileged helper and a release key), recurring emergencies, API plan scheduling, a brightness setting, a live mode for web pages in the Windows app, media tags and folders, smart playlists. See the Planned list in `CHANGELOG.md`.
+Planned, not built: one-click server update and a signed server setup program (design: `docs/server-installer-design.md`), recurring emergencies, API plan scheduling, a live mode for web pages in the Windows app, media tags and folders, smart playlists. See the Planned list in `CHANGELOG.md`.
 
 ## v2 code worth reusing (strip tenancy)
 - Player: `AISignXV2\server\static\js\display_player.js`, `server\display_player.py`

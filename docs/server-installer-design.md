@@ -1,0 +1,117 @@
+# Server installer for Windows: design
+
+Status: **planned, not built.** This is the plan for a signed one-click setup program for the AiSignX server on Windows and for
+the one-click server update. Nothing here has been run on a real PC yet. Docker stays the route for Linux.
+
+## Decided by the owner (2026-11-28)
+
+- **HTTPS by default** for new installs, on port 8443. Plain HTTP on port 5000 serves only what must stay plain: the Android
+  QR provisioning, checksum-checked downloads, the health check, and everything to the server PC itself. "Screens may use plain
+  HTTP" is an Advanced option. An install made with the old scripts keeps full HTTP on its old port, so paired screens keep
+  working.
+- **Code signing:** the owner's own (self-signed) certificate, the same one the Windows player and agent use. Applying to the
+  SignPath Foundation (free, publicly trusted) is a separate project for later; it would change the pinned thumbprint.
+- **Release key:** an Ed25519 key, generated now, encrypted with a passphrase and kept offline (a USB stick plus one more copy),
+  with a slot for a second "next" key. Only versions that contain `update_key.pub` can take one-click updates.
+- **Old install scripts** (`install-server.ps1`, `get-aisignx.ps1`): marked as deprecated for one release after the setup
+  program ships, then kept for development only.
+
+## What it is
+
+`AiSignX-Server-Setup-x.y.z.exe`, built and signed on the owner's PC:
+
+- **Python:** the python.org embeddable zip (CPython 3.14, signed by the PSF), private to AiSignX. A `._pth` file makes it
+  ignore `PYTHONPATH`, `PYTHONHOME` and the registry. The service starts `python.exe -I -m aisignx.service_entry`.
+- **Libraries:** installed at build time from a hashed lock (`requirements.txt`, compiled from `requirements.in`), wheels only,
+  `--require-hashes`. Nothing is downloaded from PyPI during install. Test tools live in `requirements-dev.txt`. A pip-audit
+  finding stops the build unless it is listed in an ignore file with a reason.
+- **Other parts:** pinned by URL and SHA-256 in `packaging/windows/sources.json`: the embeddable zip, WinSW 2.12 (the service
+  wrapper) and the gyan.dev ffmpeg "essentials" GPL build (libx264 is needed for TV-friendly copies; the matching ffmpeg source
+  is attached to each release). WinSW, ffmpeg and ffprobe are re-signed. No browser is bundled: web page screenshots use the
+  system Edge.
+- **Installer:** Inno Setup 6, fixed AppId, signed installer and uninstaller. Files go to
+  `C:\Program Files\AiSignX\Server\versions\<version>` behind a `current` junction (never into the parent `AiSignX` folder,
+  which also holds the Windows agent). Silent switches: `/VERYSILENT /HTTPSPORT= /HTTPPORT= /LANHTTP= /PURGE`.
+
+## How it runs
+
+- **One Windows service, `AiSignX`**, under its own virtual account `NT SERVICE\AiSignX` (its own SID, no password), delayed
+  automatic start, restart on failure, privileges stripped to the minimum.
+- **Folders:** the program folder is read-only to the service. In `C:\ProgramData\AiSignX`, `config\aisignx.env` is read-only to
+  it; `instance`, `uploads`, `backups`, `logs`, `plugin-cache` and `tls` are writable. Nothing an admin or SYSTEM ever runs lives
+  where the service can write.
+- **TLS in the one Python process:** cheroot replaces waitress and serves HTTPS with Python's own `ssl`. On first start the
+  service makes its long-lived certificate with `https/certs.py` (computer name, `.local`, its IP addresses, localhost).
+  **Gate:** a half-day soak test (60 SSE streams, stalled TLS clients, large downloads, certificate reload) must pass first;
+  if it fails, the fallback is the bundled nginx with the existing config generator.
+- **Firewall:** one rule bound to the service: Private networks from the local subnet, Domain networks from anywhere, Public
+  never. On a Public network the finish page offers to make it Private.
+- **First run:** until an admin exists, the setup wizard answers only on the server PC itself (loopback) or with a one-time
+  link (`flask setup url`). The finish page opens `http://localhost:5000/setup`. The wizard's last step shows the addresses for
+  screens, a QR code and the certificate fingerprint. No default passwords.
+- **Hardening:** the app reads only `AISIGNX_ENV_FILE` (or `server\.env`), with no search up the folder tree. Any script that
+  runs as admin reads only `AISIGNX_*` keys. Cookies are Secure unless LAN HTTP is "full". New System checks: the program folder
+  is not writable by the running account, the service account, the ffmpeg version, certificate days left.
+
+## Upgrades and rollback
+
+Setup installs the new version beside the running one, stops the service, checks free space, and refuses a non-SQLite database
+unless `/DBBACKUPDONE` is given. It copies `instance\` into `backups\pre-upgrade-<from>-<to>-<time>` (a failed copy stops the
+upgrade), switches the junction and starts the service, which migrates the database itself under its own account (no Python
+ever runs as admin). If the health check does not answer within 90 seconds, setup stops the service, puts the copy back,
+switches the junction back and starts the old version. Two older versions are kept.
+
+An install made with `install-server.ps1` is converted: its port is kept in full HTTP mode, an existing nginx certificate
+and port are adopted for HTTPS (so pinned screens keep working), the old tasks and firewall rules are removed, and the old
+files stay in `Server\legacy` for one release.
+
+## One-click update
+
+A demand-start service `AiSignX Updater` (LocalSystem) that only the `AiSignX` account may start, with no arguments and no
+port. The unprivileged server downloads `release.json`, its signature and the setup exe into a staging folder. The helper
+copies them into a SYSTEM-only folder (refusing links and oversized files), then checks the Ed25519 signature (current or next
+key), the SHA-256 and size, that the version is newer and at least `min_from`, and that the Authenticode signer matches the
+pinned thumbprint, and only then runs setup silently. The Updates page gets an admin-only Install button (CSRF, audit log),
+shown only when a release key is built in and the helper exists.
+
+## Steps
+
+| # | Step | Days |
+|---|------|------|
+| 1 | Close the holes in today's scripts: no SYSTEM task running files the service can write (`setup-nginx.ps1 -AutoUpdate`); admin-run steps read only `AISIGNX_*` keys from `aisignx.env`, which the service may only read; a failed pre-upgrade backup stops the upgrade; uninstall never deletes `Program Files\AiSignX\Agent` | 1 |
+| 2 | Hashed lock, `packaging` listed, test tools split out; Dockerfile and `install-server.sh` use `--require-hashes` | 0.5 |
+| 3 | Guard the first-run wizard: loopback or a one-time link | 0.75 |
+| 4 | Release key with passphrase, `release.json` manifest, current and next key | 0.5 |
+| 5 | Move to Python 3.14 (suite, wheels) | 0.5 |
+| 6 | Explicit env file; `service_entry` (migrate, certificate, setup link, serve) | 0.75 |
+| 7 | Spike, then cheroot with TLS (gate) | 1 |
+| 8 | Listener roles (restricted HTTP) and cookie policy | 0.75 |
+| 9 | Pinned sources and a verified download cache | 0.5 |
+| 10 | Build the runtime bundle | 1 |
+| 11 | Run the whole test suite on the bundled runtime | 0.5 |
+| 12 | Service definition and access script (account, ACLs, firewall) | 1 |
+| 13 | Inno script: install, uninstall, signing | 1 |
+| 14 | Installer pages and finish page | 0.75 |
+| 15 | Upgrade with automatic rollback | 1 |
+| 16 | Convert an `install-server.ps1` install | 0.75 |
+| 17 | Update helper: verification (with tests for every refusal) | 1 |
+| 18 | Update helper service and the Install button | 1 |
+| 19 | Release script | 0.5 |
+| 20 | Windows Sandbox smoke test | 1 |
+| 21 | Docs and testing checklist | 0.75 |
+| 22 | Owner trials on clean PCs (Windows 10 and 11, Server 2022, the Galaxy Tab and the Shield) | 1.5 |
+
+About 18 working days in all. Steps 1 to 4 are useful on their own and ship first.
+
+## Risks
+
+- cheroot is new on the path every screen uses; the soak test is a hard gate, with nginx as the fallback.
+- A self-signed signature means SmartScreen shows "Unknown publisher", and Smart App Control on a clean Windows 11 may block the
+  setup program. The signature mainly protects the update pin.
+- The update helper runs as SYSTEM: it must stay one small, fully tested file.
+- Screens pin the server certificate; a reinstall or conversion that makes a new one disconnects every screen. Reuse `tls\`,
+  and recommend a fixed IP or a DHCP reservation.
+- Headless Edge under the virtual account, the service-bound firewall rule and Secure cookies on `http://localhost` are untested.
+- Antivirus may flag WinSW or ffmpeg. The installer grows by about 40 MB for ffmpeg (to be measured).
+- Postgres installs cannot be rolled back automatically (the copy covers SQLite only).
+- Losing the release private key strands one-click updates until a manual reinstall; keep the offline copies.
