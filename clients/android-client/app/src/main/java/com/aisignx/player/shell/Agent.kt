@@ -11,6 +11,7 @@ import com.aisignx.player.AiSignXApp
 import com.aisignx.player.BuildConfig
 import com.aisignx.player.FileLog
 import com.aisignx.player.net.Http
+import com.aisignx.player.ui.BootPermission
 import com.aisignx.player.ui.HomeMode
 import com.aisignx.player.ui.LockTask
 import com.aisignx.player.ui.LockdownApplier
@@ -46,6 +47,8 @@ class Agent(
         fun reloadPage()
         fun recreateWebView()
         fun recreateActivity()
+        /** Explain and open Android's "Display over other apps" page (BootPermission.ask). */
+        fun askBootPermission()
     }
 
     private val ctx = context.applicationContext
@@ -154,7 +157,8 @@ class Agent(
             .put("signer", Signer.own(ctx) ?: "")
             .put("can_set_startup", caps().canSetStartup)
             .put("startup", JSONObject().put("autostart", Installer.autostart(ctx))
-                .put("mode", StartupRules.reportedMode(app.config.homeMode, LockdownApplier.engaged(ctx))).put("shell_capable", true))
+                .put("mode", StartupRules.reportedMode(app.config.homeMode, LockdownApplier.engaged(ctx))).put("shell_capable", true)
+                .put(BootStart.KEY, BootPermission.state(ctx)))
             .put("watchdog", settings.watchdog)
             .put("restarts_1h", AgentRates.recent(store.restartTimes(), wall))
             .put("gave_up", gaveUp)
@@ -328,9 +332,29 @@ class Agent(
             }
             val mode = StartupRules.reportedMode(app.config.homeMode, LockdownApplier.engaged(ctx))
             ack(base, token, id, "done", StartupRules.doneText(Installer.autostart(ctx), mode))
+            askForBootStart(a.autostart)
         } catch (e: Exception) {
             FileLog.w(TAG, "set_startup failed: ${e.javaClass.simpleName}")
             ack(base, token, id, "failed", "failed")
+        }
+    }
+
+    /**
+     * Autostart was just turned on but Android 10+ would block the start at boot: ask the person at the
+     * device once (marked before asking, so it never loops). Turning autostart off resets the mark.
+     */
+    private fun askForBootStart(autostart: Boolean?) {
+        try {
+            val asked = BootStart.askedAfter(autostart, store.bootPermissionAsked)
+            store.bootPermissionAsked = asked
+            if (autostart != true) return
+            val state = BootPermission.state(ctx)
+            FileLog.i(TAG, "set_startup: boot_start=$state")
+            if (!BootStart.shouldAsk(state, asked)) return
+            store.bootPermissionAsked = true
+            main.post { host.askBootPermission() }
+        } catch (e: Exception) {
+            FileLog.w(TAG, "boot start check failed: ${e.javaClass.simpleName}")
         }
     }
 

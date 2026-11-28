@@ -97,6 +97,11 @@ class AgentStore(ctx: Context) {
         get() = p.getLong("update_pending", 0L)
         set(v) { p.edit().putLong("update_pending", v).commit() }
 
+    /** The person at the device was already asked for "Display over other apps" since autostart was last turned on. */
+    var bootPermissionAsked: Boolean
+        get() = p.getBoolean("boot_asked", false)
+        set(v) { p.edit().putBoolean("boot_asked", v).commit() }
+
     private fun tag(origin: String): String =
         MessageDigest.getInstance("SHA-256").digest(origin.toByteArray()).joinToString("") { "%02x".format(it) }.take(12)
 

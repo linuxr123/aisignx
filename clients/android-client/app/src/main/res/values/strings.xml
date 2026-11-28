@@ -70,6 +70,13 @@
     <string name="home_hint">To use this device normally again: untick "Use as Home app", press Save, then press the Home button. To start over, use Remove Device Owner below (then factory reset).</string>
     <string name="owner_removed">Device Owner removed. Lock player now uses screen pinning.</string>
     <string name="owner_remove_failed">Android refused to remove Device Owner. See the log.</string>
+    <string name="boot_perm_title">Start the player after a reboot?</string>
+    <string name="boot_perm_message">Android 10 and newer only lets this app start by itself after a reboot if it may "Display over other apps". On the next screen, turn that on for AiSignX Player, then press Back.</string>
+    <string name="boot_perm_open">Open settings</string>
+    <string name="boot_perm_later">Not now</string>
+    <string name="boot_perm_missing">This device has no settings screen for "Display over other apps". From a PC, run: %1$s</string>
+    <string name="boot_perm_hint">Auto-start is on, but Android will not start the player after a reboot until it may "Display over other apps".</string>
+    <string name="btn_boot_perm">Allow start after reboot</string>
     <string name="reason_offline">Can\'t reach the server</string>
     <string name="reason_cert_changed">Server certificate changed. Re-run setup.</string>
 </resources>

@@ -95,9 +95,21 @@ For dedicated signage boxes tick **Use as Home app** in setup, then press Home o
 choose AiSignX Player as the default ("Always"). The player then starts after every boot
 and after Home is pressed.
 
-Without Home mode the app relies on a `BOOT_COMPLETED` receiver. Android 10 and newer block
-activity starts from the background, so on many devices that start is refused; Home mode is
-the reliable option.
+Without Home mode the app relies on a `BOOT_COMPLETED` receiver (the auto-start switch). Android 10
+and newer block activity starts from the background unless the app may **Display over other apps**
+(`SYSTEM_ALERT_WINDOW`) or is Device Owner. From 3.0.12:
+
+- When a `set_startup` command turns auto-start on and that permission is missing, the player shows a
+  short explanation once, then opens Android's **Display over other apps** page for this app. It does not
+  ask again until auto-start is turned off and on again. The Setup screen has an **Allow start after reboot**
+  button while the permission is missing.
+- Many TV boxes have no such settings page. The app then logs it and shows the adb command. From a PC:
+  `adb shell appops set com.aisignx.player SYSTEM_ALERT_WINDOW allow` (debug build: `com.aisignx.player.debug`).
+- The app reports `agent.startup.boot_start`: `home` (Home app or lockdown), `allowed`, `needs_permission`
+  or `off` (auto-start off). Rules in `shell/BootStart.kt`.
+
+Home mode is still the most reliable option. Only the rules are unit-tested; no device has confirmed that the
+permission makes the start at boot work.
 
 A reboot ends the unlock window and goes straight to the player; with **Use as Home app** ticked
 (the default after QR provisioning) the player stays the Home app even when the lockdown is lifted.

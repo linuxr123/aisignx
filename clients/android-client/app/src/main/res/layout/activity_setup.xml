@@ -171,6 +171,37 @@
             android:textColor="@color/setup_muted"
             android:textSize="13sp" />
 
+        <!-- Shown when auto-start is on but Android 10+ would block it (BootStart.NEEDS_PERMISSION). -->
+        <LinearLayout
+            android:id="@+id/bootCard"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@color/setup_card"
+            android:orientation="vertical"
+            android:padding="16dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="@string/boot_perm_hint"
+                android:textColor="@color/warn"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/bootPermButton"
+                style="?android:attr/buttonBarButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/field_bg"
+                android:minHeight="48dp"
+                android:paddingHorizontal="20dp"
+                android:text="@string/btn_boot_perm"
+                android:textColor="@color/accent" />
+        </LinearLayout>
+
         <LinearLayout
             android:id="@+id/unlockCard"
             android:layout_width="match_parent"

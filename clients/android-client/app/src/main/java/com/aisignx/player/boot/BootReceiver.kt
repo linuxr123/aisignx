@@ -6,6 +6,8 @@ import android.content.Intent
 import com.aisignx.player.AiSignXApp
 import com.aisignx.player.FileLog
 import com.aisignx.player.shell.AgentStore
+import com.aisignx.player.shell.BootStart
+import com.aisignx.player.ui.BootPermission
 import com.aisignx.player.shell.TierRules
 import com.aisignx.player.ui.LockdownApplier
 import com.aisignx.player.ui.PlayerActivity
@@ -15,10 +17,10 @@ import com.aisignx.player.ui.PlayerActivity
  * switch of the set_startup command: disabled, the player no longer starts from here (Home mode and
  * the Device Owner lockdown still make it the Home app).
  *
- * Android 10+ blocks activity starts from the background, so this start only
- * succeeds on some devices (older Android, some TV boxes, Device Owner). The reliable way to
- * start at boot is the "Use as Home app" option in setup: the launcher then is
- * the player. This receiver is the fallback.
+ * Android 10+ blocks activity starts from the background unless the app may "Display over other apps"
+ * (SYSTEM_ALERT_WINDOW) or is Device Owner (see shell/BootStart.kt; reported as agent.startup.boot_start).
+ * The most reliable way to start at boot is still the "Use as Home app" option in setup: the launcher
+ * then is the player. This receiver is the fallback.
  */
 class BootReceiver : BroadcastReceiver() {
 
@@ -31,7 +33,12 @@ class BootReceiver : BroadcastReceiver() {
         // Device Owner: the lockdown from the last manifest is back before the player is.
         LockdownApplier.syncStored(context)
         if (!TierRules.startAtBoot(app.config.isConfigured, autostart = true)) return
-        startPlayer(context, "boot")
+        val state = try { BootPermission.state(context) } catch (_: Exception) { "unknown" }
+        FileLog.i(TAG, "boot: boot_start=$state")
+        if (state == BootStart.NEEDS_PERMISSION) {
+            FileLog.w(TAG, "boot: Display over other apps is not granted; Android 10+ will likely block this start")
+        }
+        startPlayer(context, "boot") // tried anyway: some devices let it through
     }
 
     companion object {

@@ -27,6 +27,7 @@ import com.aisignx.player.net.Tls
 import com.aisignx.player.provision.ProvisionActivity
 import com.aisignx.player.provision.ProvisionRules
 import com.aisignx.player.provision.Provisioning
+import com.aisignx.player.shell.BootStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
@@ -95,6 +96,7 @@ class SetupActivity : AppCompatActivity() {
         b.removeOwnerButton.setOnClickListener { removeOwner() }
         buildSettingsButtons()
         b.endUnlockButton.setOnClickListener { endUnlockWindow() }
+        b.bootPermButton.setOnClickListener { BootPermission.ask(this) }
         val owner = LockTask.isDeviceOwner(this)
         b.ownerCard.visibility = if (owner) View.VISIBLE else View.GONE
         b.factoryResetButton.visibility = if (FactoryReset.offered(owner)) View.VISIBLE else View.GONE
@@ -139,6 +141,9 @@ class SetupActivity : AppCompatActivity() {
         if (!::b.isInitialized) return
         LocalUnlockWindow.setupInFront = true // never engage the lockdown under this screen
         tickWindow()
+        // Back from Android's settings page: hide the card once the permission is there.
+        val needs = BootPermission.state(this) == BootStart.NEEDS_PERMISSION
+        b.bootCard.visibility = if (needs) View.VISIBLE else View.GONE
     }
 
     override fun onPause() {

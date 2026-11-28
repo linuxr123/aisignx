@@ -71,6 +71,7 @@ class PlayerActivity : AppCompatActivity() {
             createWebView()
         }
         override fun recreateActivity() { if (!isFinishing && !isDestroyed) recreate() }
+        override fun askBootPermission() { BootPermission.ask(this@PlayerActivity) }
     }
     private val main = Handler(Looper.getMainLooper())
 
