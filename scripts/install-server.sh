@@ -6,6 +6,8 @@
 #   sudo ./scripts/install-server.sh --uninstall     remove the service and program (keeps your data)
 #   sudo ./scripts/install-server.sh --uninstall --purge   ... and delete the data too
 #
+# At the end it prints a one-time link to the setup wizard (valid 24 hours). A new link later: sudo /opt/aisignx/setup-link.sh
+#
 # Run it from the AiSignX folder (the one that contains server/), or point --source at one.
 # It is safe to run again: it upgrades in place, backs up the database first, and keeps your data.
 # Docker users do not need this: see docs/docker.md.
@@ -24,7 +26,7 @@ DATA=""
 SERVICE_USER=""
 HTTPS=0   # --https: also run setup-nginx.sh at the end (nginx + HTTPS)
 
-usage() { sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --port) PORT="${2:?--port needs a number}"; shift 2 ;;
@@ -68,6 +70,8 @@ UNIT="/etc/systemd/system/aisignx.service"
 PLIST="/Library/LaunchDaemons/com.aisignx.server.plist"
 LABEL="com.aisignx.server"
 LOG_DIR="$DATA/logs"
+SETUP_LINK="$PREFIX/setup-link.sh"   # makes a new one-time setup link (written below)
+NGINX_CONF="/etc/nginx/conf.d/aisignx.conf"   # written by setup-nginx.sh
 
 service_stop() {
   if [[ "$OS" == "Linux" ]]; then systemctl stop aisignx 2>/dev/null || true
@@ -85,7 +89,7 @@ if [[ $UNINSTALL -eq 1 ]]; then
   else
     rm -f "$PLIST"
   fi
-  rm -rf "$APP" "$APP.prev" "$APP.new" "$VENV"; rmdir "$PREFIX" 2>/dev/null || true
+  rm -rf "$APP" "$APP.prev" "$APP.new" "$VENV"; rm -f "$SETUP_LINK"; rmdir "$PREFIX" 2>/dev/null || true
   if [[ $PURGE -eq 1 ]]; then
     rm -rf "$DATA"
     if [[ "$OS" == "Linux" ]]; then userdel "$SERVICE_USER" 2>/dev/null || true
@@ -192,8 +196,9 @@ ok "Copied the server to $APP"
 
 step "Python environment"
 [[ -x "$VENV/bin/python" ]] || "$PY" -m venv "$VENV"
-"$VENV/bin/python" -m pip install --quiet --upgrade pip
-"$VENV/bin/python" -m pip install --quiet -r "$APP/requirements.txt"
+# requirements.txt is a hashed lock (tools/lock-deps.ps1): every file pip downloads must match a pinned hash.
+# pip itself is not upgraded here, so nothing unhashed comes from PyPI; any pip that ships with Python 3.10+ works.
+"$VENV/bin/python" -m pip install --quiet --require-hashes -r "$APP/requirements.txt"
 ok "Packages installed"
 
 # --- Settings -----------------------------------------------------------------------------
@@ -227,6 +232,43 @@ step "Database"
 ( set -a; . "$ENV_FILE"; set +a; cd "$APP" && run_as_service AISIGNX_INSTANCE_DIR="$AISIGNX_INSTANCE_DIR" AISIGNX_UPLOAD_DIR="$AISIGNX_UPLOAD_DIR" \
     AISIGNX_BACKUP_DIR="$AISIGNX_BACKUP_DIR" AISIGNX_LOG_DIR="$AISIGNX_LOG_DIR" "$VENV/bin/flask" --app wsgi db upgrade 2>&1 | tail -3 | sed 's/^/    /' )
 ok "Database is up to date"
+
+# --- The setup link -----------------------------------------------------------------------
+# Until an admin exists the wizard answers only on this computer (http://localhost:<port>/setup/) or to a one-time link.
+# setup-link.sh makes that link for the installed server: owned by root, it reads only AISIGNX_* lines from the
+# settings file and runs flask as the service user with a clean environment.
+step "Setup link script $SETUP_LINK"
+{
+  echo '#!/usr/bin/env bash'
+  echo '# Makes a new one-time link to the AiSignX setup wizard (valid 24 hours, until the admin account exists).'
+  echo '# The previous link stops working. Written by install-server.sh; an upgrade rewrites it. Run it as root:'
+  echo "#   sudo $SETUP_LINK            (options go to flask setup url, for example: --host signs.example.lan)"
+  printf 'APP=%q\nVENV=%q\nENV_FILE=%q\nSERVICE_USER=%q\nPORT=%q\nNGINX_CONF=%q\n' "$APP" "$VENV" "$ENV_FILE" "$SERVICE_USER" "$PORT" "$NGINX_CONF"
+  cat <<'EOF'
+set -euo pipefail
+[[ $EUID -eq 0 ]] || { echo "Run it as root: sudo $0" >&2; exit 1; }
+# Only AiSignX settings (AISIGNX_*): nothing in the settings file may change how Python starts.
+vars=(PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8)
+while IFS= read -r line || [[ -n "$line" ]]; do
+  [[ "$line" =~ ^[[:space:]]*(AISIGNX_[A-Z0-9_]+)[[:space:]]*=(.*)$ ]] || continue
+  name="${BASH_REMATCH[1]}"; value="${BASH_REMATCH[2]}"
+  value="${value#"${value%%[![:space:]]*}"}"; value="${value%"${value##*[![:space:]]}"}"
+  [[ "$value" == \"*\" ]] && value="${value:1:${#value}-2}"
+  vars+=("$name=$value")
+done < "$ENV_FILE"
+# With nginx in front (setup-nginx.sh) the links use HTTPS on nginx's port.
+link=(--port "$PORT")
+if [[ -f "$NGINX_CONF" ]]; then
+  https_port="$(sed -nE 's/^[[:space:]]*listen[[:space:]]+([0-9]{1,5})[[:space:]]+ssl([[:space:];].*)?$/\1/p' "$NGINX_CONF" | head -n 1)"
+  [[ -n "$https_port" ]] && link=(--https --port "$https_port")
+fi
+if command -v runuser >/dev/null 2>&1; then as=(runuser -u "$SERVICE_USER" --); else as=(sudo -u "$SERVICE_USER"); fi
+cd "$APP"
+exec "${as[@]}" env -i "${vars[@]}" "$VENV/bin/flask" --app wsgi setup url "${link[@]}" "$@"
+EOF
+} > "$SETUP_LINK.new"
+chown root "$SETUP_LINK.new"; chmod 0755 "$SETUP_LINK.new"; mv -f "$SETUP_LINK.new" "$SETUP_LINK"
+ok "Written"
 
 # --- The service --------------------------------------------------------------------------
 step "Starting with the system"
@@ -296,18 +338,31 @@ if [[ $START -eq 1 ]]; then
 fi
 
 step "Done"
-IPS="$( (hostname -I 2>/dev/null || ipconfig getifaddr en0 2>/dev/null || true) | tr ' ' '\n' | grep -E '^[0-9]+\.' | head -3)"
-ok "AiSignX is running and will start with this computer."
-for ip in $IPS; do ok "Open http://$ip:$PORT in a browser to finish setup (create the admin account)."; done
-[[ -z "$IPS" ]] && ok "Open http://localhost:$PORT in a browser to finish setup (create the admin account)."
+ok "AiSignX is installed and will start with this computer."
 echo "    Settings: $ENV_FILE    Data: $DATA"
 echo "    $([[ "$OS" == "Linux" ]] && echo "Status: systemctl status aisignx   Logs: journalctl -u aisignx -f" || echo "Logs: $LOG_DIR/service.err.log")"
-[[ $UPGRADE -eq 1 ]] && echo "    The previous version is kept in $APP.prev (delete it when you are happy)."
-exit 0
-
 if [[ "$HTTPS" == 1 ]]; then
   step "HTTPS with nginx"
-  AISIGNX_PREFIX="$PREFIX" AISIGNX_DATA="$DATA" AISIGNX_USER="$SERVICE_USER" "$(dirname "$0")/setup-nginx.sh" --port "$PORT"
+  AISIGNX_PREFIX="$PREFIX" AISIGNX_DATA="$DATA" AISIGNX_USER="$SERVICE_USER" "$(dirname "$0")/setup-nginx.sh" --port "$PORT" \
+    || warn "nginx was not set up (see above). Run scripts/setup-nginx.sh again when the problem is fixed."
 else
   echo "    For HTTPS (recommended on shared networks) run scripts/setup-nginx.sh afterwards, or install again with --https."
 fi
+
+# After nginx, so the links use HTTPS when nginx is in front.
+step "Finish setup"
+if out="$("$SETUP_LINK" --if-needed 2>&1)"; then
+  if grep -q '^Setup is already done' <<<"$out"; then
+    ok "Setup is already done: sign in with the admin account."
+  else
+    # The CLI's own hint names bare `flask setup url`; on an installed server the right command is setup-link.sh.
+    sed 's/^/    /' <<<"$out"
+    ok "Finish setup in a browser on this PC at http://localhost:$PORT/setup/, or from another PC with one of the setup links above (valid for 24 hours)."
+    echo "    For a new link (the old one then stops working): sudo $SETUP_LINK"
+  fi
+else
+  printf '%s\n' "$out" | sed 's/^/    /'
+  warn "Could not make the setup link. Finish setup in a browser on this PC at http://localhost:$PORT/setup/, or later run: sudo $SETUP_LINK"
+fi
+[[ $UPGRADE -eq 1 ]] && echo "    The previous version is kept in $APP.prev (delete it when you are happy)."
+exit 0

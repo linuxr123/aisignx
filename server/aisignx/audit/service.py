@@ -40,6 +40,7 @@ ACTIONS = OrderedDict([
     ("auth.password_change", "Changed own password"),
     ("auth.rate_limited", "Sign-in rate limited"),
     ("setup.admin_created", "First admin created (setup)"),
+    ("setup.link_created", "Setup link made (flask setup url)"),
     ("user.", "Users (all)"),
     ("user.create", "User created"),
     ("user.update", "User updated"),

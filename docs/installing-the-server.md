@@ -12,8 +12,8 @@ macOS is not supported. `install-server.sh` still contains a launchd branch from
 maintained or tested, and these docs do not cover it.
 
 The installers need nothing but the AiSignX folder and an internet connection (for Python packages).
-There are **no default passwords**: the first time you open the server in a browser, the setup page asks
-you to create the administrator account.
+There are **no default passwords**: the setup wizard asks you to create the administrator account. See
+[Finish setup](#finish-setup) for how to open it.
 
 > The scripts named `install.sh` and `install.ps1` set up a **development** copy inside the repository
 > folder (Python environment, database, ffmpeg and a browser). The `install-server` scripts install the real
@@ -57,11 +57,11 @@ These scripts have only been syntax-checked; a clean-machine run is still to do.
    - registers the Scheduled Task **AiSignX Server**: it starts at boot as the low-privilege `LOCAL SERVICE`
      account and restarts after a failure,
    - opens the port (5000) in Windows Firewall for private and domain networks,
-   - starts it and tells you the address to open.
-3. Open the address it prints (for example `http://192.168.1.50:5000`) and create the administrator account.
+   - starts it and prints the setup links.
+3. Open one of the links in a browser and create the administrator account ([Finish setup](#finish-setup)).
 
 Options: `-Port 8080`, `-NoFirewall`, `-NoStart`, `-Yes` (no questions), `-DryRun` (show what would happen),
-`-InstallDir`, `-DataDir`, `-Source <folder>`.
+`-InstallDir`, `-DataDir`, `-Source <folder>`, `-SkipBackup` (see Upgrade).
 
 **Upgrade:** get the newer AiSignX folder and run the same command. The database is backed up first (a normal
 AiSignX backup, see [backup.md](backup.md); it contains `command_key` but not the downloads folder, which the
@@ -70,9 +70,31 @@ version stays in `C:\Program Files\AiSignX\app.prev` until you delete it. Your `
 changed the firewall rule by hand, add `-NoFirewall`, or the script puts it back. Upgrading the server does
 not update the apps on the screens; push those from the display page ([updates.md](updates.md)).
 
+**If the backup fails, the upgrade stops** before anything is changed, and the old version is started again. Fix
+the cause (the message says what failed), or copy `C:\ProgramData\AiSignX\instance` somewhere safe by hand and
+run the command again with `-SkipBackup`.
+
 **Uninstall:** `... install-server.ps1 -Uninstall` removes the service and the program and keeps your data;
 add `-Purge` to delete the data as well (database, uploads, backups, downloads and the instance keys,
 including `command_key`; a reinstall then makes a new key that paired screens will not trust).
+It removes only what the installer put in `C:\Program Files\AiSignX` (`app`, `app.prev`, `venv`, `tools`,
+`run-server.ps1`, `setup-link.ps1`). The **Windows agent** in `C:\Program Files\AiSignX\Agent` stays (it has its own
+uninstaller); the `AiSignX` folder goes only when nothing is left in it. If nginx was set up for HTTPS, its tasks
+and firewall rules are removed too; its files stay with your data unless you add `-Purge`.
+
+**Permissions.** The service account (`LOCAL SERVICE`) may read the program and `aisignx.env` but change neither;
+it may change the rest of `C:\ProgramData\AiSignX`, but not rename or delete that folder itself. Only settings
+named `AISIGNX_...` are taken from `aisignx.env`; other lines (for example `PYTHONPATH=`) are ignored, both by the
+installer and by the service. To change a setting, edit the file as an administrator. Installs made before this
+change get the new permissions when you run the installer again. The installer refuses a data folder or
+`aisignx.env` that is a link, or that is not owned by Administrators or SYSTEM. These permission steps have been
+reviewed and checked on scratch folders, but **not yet run on a real install**.
+
+**ffmpeg.** The service cannot use a copy in your user profile (where winget puts it), so the installer copies
+`ffmpeg.exe` and `ffprobe.exe` to `C:\Program Files\AiSignX\tools` (read-only to the service) and sets
+`AISIGNX_FFMPEG` and `AISIGNX_FFPROBE` in `aisignx.env`. Older versions put the copies in
+`C:\ProgramData\AiSignX\tools`; an upgrade moves the setting to the new folder and deletes the old copies. A path
+you set yourself is left alone. The installer refuses to copy into a folder or file that is a link.
 
 Useful: *Task Scheduler* shows **AiSignX Server** (right-click > Run, End). The task runs `run-server.ps1` in
 the program folder. The start-up script's output goes to `C:\ProgramData\AiSignX\logs\service.log`; the
@@ -100,6 +122,29 @@ data folder). Options: `--port 8080`, `--host 127.0.0.1` (listen on this machine
   (database, `secret_key`, `command_key`), `uploads`, `downloads`, `backups` and `logs`.
 - **Uninstall:** `sudo ./scripts/install-server.sh --uninstall` (keeps data; `--purge` deletes it too, including
   `command_key`).
+
+## Finish setup
+
+Until the administrator account exists, the setup wizard answers in two cases only:
+
+- in a browser **on the server PC itself**, at `http://localhost:5000/setup/` (use your port), or
+- from another PC, with a **one-time setup link**. The installer prints one at the end, for example
+  `http://192.168.1.50:5000/setup/?token=...` (with HTTPS through nginx: `https://192.168.1.50/setup/?token=...`).
+
+A link is valid for 24 hours. Making a new link cancels the old one. Everyone else gets **Page not found** until
+setup is done. Once the admin account exists, the link stops working and the wizard is gone.
+
+To make a new link on an installed server:
+
+- **Windows**, from an administrator PowerShell:
+  `powershell -ExecutionPolicy Bypass -File "C:\Program Files\AiSignX\setup-link.ps1"`
+- **Linux:** `sudo /opt/aisignx/setup-link.sh`
+
+Both use the installed server's settings (only the `AISIGNX_...` lines of `aisignx.env`). The Linux one runs as
+the service user. Add `--host signs.example.lan` to print the link for a name instead of the IP addresses. With
+Docker, the container prints a link at every start (see [docker.md](docker.md)). Do not run a bare
+`flask setup url` in the app folder of an installed server: it would not use the installed settings and data.
+The link scripts have been run on scratch folders only, **not yet on a real install**.
 
 ## After installing
 

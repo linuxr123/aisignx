@@ -1,4 +1,4 @@
-from flask import abort, flash, redirect, render_template, url_for
+from flask import abort, flash, redirect, render_template, request, url_for
 from flask_login import login_user
 
 from ..audit import service as audit
@@ -8,12 +8,32 @@ from ..models.user import ROLE_ADMIN
 from ..settings.forms import timezone_choices
 from . import bp
 from .forms import SetupForm
-from .service import setup_required
+from .service import finish, setup_required, wizard_access
+
+
+@bp.before_app_request
+def hide_from_strangers():
+    """Until an admin exists, a client that may not use the wizard gets 404 everywhere the
+    setup guard would send it to /setup/, so it gets no redirect and no hint. Runs before
+    that guard (blueprints are registered first)."""
+    from .. import _SETUP_EXEMPT, _SETUP_EXEMPT_BLUEPRINTS, _is_api_request
+
+    if request.endpoint == "setup.wizard":
+        return None  # the view checks itself
+    if (request.endpoint in _SETUP_EXEMPT or request.blueprint in _SETUP_EXEMPT_BLUEPRINTS
+            or _is_api_request()):
+        return None
+    if setup_required() and wizard_access() is None:
+        abort(404)
+    return None
 
 
 @bp.route("/", methods=["GET", "POST"])
 def wizard():
     if not setup_required():
+        abort(404)
+    access = wizard_access()
+    if access is None:
         abort(404)
 
     form = SetupForm()
@@ -30,8 +50,10 @@ def wizard():
         Setting.set("timezone", form.timezone.data)
         audit.record("setup.admin_created", admin, user=admin,
                      detail={"org_name": form.org_name.data.strip(),
-                             "timezone": form.timezone.data})
+                             "timezone": form.timezone.data,
+                             "access": access})
         db.session.commit()
+        finish()
         login_user(admin)
         flash("Setup complete. Welcome to AiSignX!", "success")
         return redirect(url_for("main.dashboard"))

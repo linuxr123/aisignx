@@ -6,8 +6,11 @@
   Copies the server to Program Files, makes a Python environment, keeps your data separate in
   ProgramData, and registers a Scheduled Task that runs the server at start-up as the low-privilege
   "LOCAL SERVICE" account and restarts it if it stops. It also opens the port in the Windows Firewall
-  for private and domain networks. Run it again to upgrade (the database is backed up first). Your data
-  is never touched by an upgrade.
+  for private and domain networks. Run it again to upgrade (the database is backed up first; if that
+  backup fails, the upgrade stops). Your data is never touched by an upgrade.
+
+  LOCAL SERVICE may read the program and the settings file (aisignx.env) but change neither; it may
+  change the rest of the data. Steps that run as administrator take only AISIGNX_* settings from aisignx.env.
 
   Run it from the AiSignX folder (the one that contains server\), from an elevated PowerShell, or just
   run it: it asks for administrator permission.
@@ -16,6 +19,14 @@
     powershell -ExecutionPolicy Bypass -File scripts\install-server.ps1 -Port 8080
     powershell -ExecutionPolicy Bypass -File scripts\install-server.ps1 -Uninstall            # keeps your data
     powershell -ExecutionPolicy Bypass -File scripts\install-server.ps1 -Uninstall -Purge     # deletes it too
+
+  -Uninstall removes only what this script put in Program Files\AiSignX; the Windows agent
+  (Program Files\AiSignX\Agent) stays.
+
+  At the end it prints a one-time link to the setup wizard (valid for 24 hours). For a new link later, run
+  setup-link.ps1 in the install folder as administrator:
+
+    powershell -ExecutionPolicy Bypass -File "C:\Program Files\AiSignX\setup-link.ps1"
 
   Docker users do not need this: see docs\docker.md.
 #>
@@ -34,17 +45,34 @@ param(
     [switch]$NoService,
     # Also put nginx in front with HTTPS (runs setup-nginx.ps1 at the end: docs\https.md).
     [switch]$Https,
+    # Upgrade even when the database backup before it fails (copy the data folder's instance\ by hand first).
+    [switch]$SkipBackup,
     # Show what would be done and change nothing.
     [switch]$DryRun,
     [switch]$Yes
 )
 $ErrorActionPreference = 'Stop'
+$InstallDir = [IO.Path]::GetFullPath($InstallDir).TrimEnd('\')
+$DataDir = [IO.Path]::GetFullPath($DataDir).TrimEnd('\')
 $TaskName = 'AiSignX Server'
 $RuleName = 'AiSignX server'
+# Made by setup-nginx.ps1. The update task (older -AutoUpdate) ran a file from the data folder as SYSTEM: always removed.
+$NginxTasks = @('AiSignX nginx', 'AiSignX nginx reload')
+$NginxUpdateTask = 'AiSignX nginx update'
 $App = Join-Path $InstallDir 'app'
 $Venv = Join-Path $InstallDir 'venv'
+$Runner = Join-Path $InstallDir 'run-server.ps1'
+$SetupLink = Join-Path $InstallDir 'setup-link.ps1'
+# ffmpeg and ffprobe copies: in the program folder, which LOCAL SERVICE can read but not change. Older versions of this
+# script put them in the data folder (OldToolsDir), where that account could swap them or the folder for a link.
+$ToolsDir = Join-Path $InstallDir 'tools'
+$OldToolsDir = Join-Path $DataDir 'tools'
 $EnvFile = Join-Path $DataDir 'aisignx.env'
 $LogDir = Join-Path $DataDir 'logs'
+# Written by setup-nginx.ps1; its "listen <port> ssl" line gives the HTTPS port for the setup links.
+$NginxConf = Join-Path $DataDir 'nginx\app\conf\nginx.conf'
+$ListenSsl = '^\s*listen\s+(?:\[::\]:)?(\d{1,5})\s+ssl\b'
+$TrustedSids = @('S-1-5-18', 'S-1-5-32-544', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value)
 
 function Step($t) { Write-Host "`n==> $t" -ForegroundColor Cyan }
 function Ok($t) { Write-Host "    $t" -ForegroundColor Green }
@@ -52,21 +80,61 @@ function Warn($t) { Write-Host "    $t" -ForegroundColor Yellow }
 function Do-It([string]$what, [scriptblock]$action) {
     if ($DryRun) { Write-Host "    [dry run] $what" -ForegroundColor DarkGray } else { & $action }
 }
+function Set-Permissions {
+    # icacls, checked. Never with /T on the data folder: icacls /T follows junctions, so a link planted there by the
+    # server's account would carry the change to any folder on the disk. Inheritance reaches the files instead.
+    & icacls.exe @args /Q | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "icacls $($args -join ' ') failed (exit code $LASTEXITCODE)." }
+}
+function Remove-Tree([string]$path) {
+    # Deletes a file or a whole folder. cmd's rmdir removes a junction or link it meets, never what it points to;
+    # Remove-Item -Recurse in Windows PowerShell 5.1 can follow them.
+    if (-not (Test-Path -LiteralPath $path)) { return }
+    if ($path -match '["%&|<>^]') { throw "Refusing to delete '$path': unexpected characters in the path." }
+    if ((Get-Item -LiteralPath $path -Force).PSIsContainer) { & cmd.exe /d /c rmdir /s /q $path } else { Remove-Item -LiteralPath $path -Force }
+    if (Test-Path -LiteralPath $path) { throw "Could not delete $path (is a program still using it?)." }
+}
+function Test-Link([string]$path) {
+    (Test-Path -LiteralPath $path) -and [bool]((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
+}
+function Test-TrustedOwner([string]$path) {
+    $TrustedSids -contains (Get-Acl -LiteralPath $path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+}
+function Protect-DataDir {
+    # LOCAL SERVICE may create and change what is inside the data folder, but not rename or delete the folder itself
+    # (so it cannot swap it for another one). The settings file is read-only to it: steps that run as administrator read it.
+    Set-Permissions $DataDir /setowner '*S-1-5-32-544'
+    Set-Permissions $DataDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-19:(OI)(CI)(IO)M'
+    Set-Permissions $DataDir /grant '*S-1-5-19:(RX,W)'
+    if (Test-Path -LiteralPath $EnvFile) {
+        Set-Permissions $EnvFile /setowner '*S-1-5-32-544'
+        Set-Permissions $EnvFile /inheritance:r /grant:r '*S-1-5-32-544:F' '*S-1-5-18:F' '*S-1-5-19:R'
+    }
+}
+function Remove-NginxUpdateTask {
+    if (Get-ScheduledTask -TaskName $NginxUpdateTask -ErrorAction SilentlyContinue) {
+        Do-It "remove the old weekly task '$NginxUpdateTask' (it ran as SYSTEM)" { Unregister-ScheduledTask -TaskName $NginxUpdateTask -Confirm:$false }
+        Warn 'Run scripts\setup-nginx.ps1 again (no options) to repair the nginx folder permissions as well.'
+    }
+}
 
 if ($Port -lt 1 -or $Port -gt 65535) { throw '-Port must be a number from 1 to 65535.' }
+# The folders end up inside '...' strings in the generated run-server.ps1 and setup-link.ps1.
+foreach ($p in @($InstallDir, $DataDir)) { if ($p.Contains("'")) { throw "The folder '$p' contains a ' character; choose another folder." } }
 
 # --- Administrator permission (only when we change the system) ----------------------------------
 $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
 $isAdmin = $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin -and -not $DryRun -and -not $NoService) {
     Write-Host 'This needs administrator permission; asking Windows for it...' -ForegroundColor Yellow
-    $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"") + $MyInvocation.UnboundArguments
+    # -NoExit: the elevated window stays open, so the one-time setup link printed at the end can be read.
+    $argList = @('-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"") + $MyInvocation.UnboundArguments
     foreach ($k in $PSBoundParameters.Keys) {
         $v = $PSBoundParameters[$k]
         if ($v -is [switch]) { if ($v.IsPresent) { $argList += "-$k" } } else { $argList += "-$k"; $argList += "`"$v`"" }
     }
-    Start-Process -FilePath powershell.exe -ArgumentList $argList -Verb RunAs -Wait
-    exit $LASTEXITCODE
+    $child = Start-Process -FilePath powershell.exe -ArgumentList $argList -Verb RunAs -Wait -PassThru
+    exit $child.ExitCode
 }
 
 # --- Uninstall -----------------------------------------------------------------------------------
@@ -81,9 +149,26 @@ if ($Uninstall) {
             Where-Object { $_.ExecutablePath -like "$Venv*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
         Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
     }
-    Do-It "remove $InstallDir" { if (Test-Path $InstallDir) { Remove-Item $InstallDir -Recurse -Force } }
+    # nginx (setup-nginx.ps1) only fronts this server: stop it and remove its tasks, so nothing keeps running a file
+    # from the data folder. Its files stay with the data (setup-nginx.ps1 -Uninstall, or -Purge, deletes them).
+    $nginxFound = @($NginxTasks + $NginxUpdateTask | Where-Object { Get-ScheduledTask -TaskName $_ -ErrorAction SilentlyContinue })
+    if ($nginxFound) {
+        Do-It "stop nginx and remove its tasks ($($nginxFound -join ', '))" {
+            foreach ($t in $nginxFound) { Stop-ScheduledTask -TaskName $t -ErrorAction SilentlyContinue; Unregister-ScheduledTask -TaskName $t -Confirm:$false }
+            Get-CimInstance Win32_Process -Filter "Name='nginx.exe'" -ErrorAction SilentlyContinue |
+                Where-Object { $_.ExecutablePath -like "$DataDir\nginx\*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            Get-NetFirewallRule -DisplayName 'AiSignX nginx*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule
+        }
+    }
+    # Only what this script put there: $InstallDir also holds the Windows agent (Agent), which has its own uninstaller.
+    $ours = @($App, "$App.prev", "$App.new", $Venv, $Runner, $SetupLink, $ToolsDir)
+    Do-It "remove the program from $InstallDir (app, venv, tools, run-server.ps1, setup-link.ps1; an Agent folder stays)" {
+        foreach ($p in $ours) { Remove-Tree $p }
+        if ((Test-Path -LiteralPath $InstallDir) -and -not (Get-ChildItem -LiteralPath $InstallDir -Force)) { Remove-Item -LiteralPath $InstallDir -Force }
+        elseif (Test-Path -LiteralPath $InstallDir) { Ok "Kept $InstallDir for what else is in it: $((Get-ChildItem -LiteralPath $InstallDir -Force | Select-Object -ExpandProperty Name) -join ', ')" }
+    }
     if ($Purge) {
-        Do-It "delete the data in $DataDir" { if (Test-Path $DataDir) { Remove-Item $DataDir -Recurse -Force } }
+        Do-It "delete the data in $DataDir" { Remove-Tree $DataDir }
         Ok 'Removed the program, the service and all data.'
     } else {
         Ok "Removed the program and the service. Your data is still in $DataDir (use -Purge to delete it)."
@@ -102,6 +187,19 @@ $m = Select-String -Path (Join-Path $serverSrc 'aisignx\__init__.py') -Pattern '
 if ($m) { $version = $m.Matches[0].Groups[1].Value }
 $upgrade = Test-Path $App
 Step ("AiSignX ${version}: " + $(if ($upgrade) { 'upgrading' } else { 'installing' }) + " into $InstallDir (data in $DataDir)")
+
+# --- Safety checks on an existing data folder ------------------------------------------------------------------------
+# Anyone can make a folder in ProgramData, and older versions of this script let LOCAL SERVICE change the whole data
+# folder. Refuse a data folder or settings file that is a link or that an administrator does not own.
+if ($isAdmin) {
+    foreach ($p in @($DataDir, $EnvFile)) {
+        if (Test-Link $p) { throw "$p is a link (a junction or symbolic link), not a real folder or file. Remove the link and run this again." }
+        if ((Test-Path -LiteralPath $p) -and -not (Test-TrustedOwner $p)) {
+            throw "$p is not owned by Administrators or SYSTEM, so it may not be what this installer made. Check it, then take it over (icacls `"$p`" /setowner *S-1-5-32-544) and run this again."
+        }
+    }
+}
+if (-not $NoService) { Remove-NginxUpdateTask }
 
 # --- Python 3.10 or newer ----------------------------------------------------------------------------
 function Find-Python {
@@ -200,12 +298,15 @@ if (-not $NoService) {
 }
 Do-It "create $InstallDir and $DataDir" {
     New-Item -ItemType Directory -Force -Path $InstallDir, (Join-Path $DataDir 'instance'), (Join-Path $DataDir 'uploads'), (Join-Path $DataDir 'backups'), $LogDir | Out-Null
+    # Before anything below reads the settings file as administrator.
+    if (-not $NoService) { Protect-DataDir }
 }
 function Invoke-Flask([string[]]$flaskArgs) {
-    # Run flask with the server's settings from the env file.
+    # Run flask with the server's settings from the env file. This runs as administrator, so only AiSignX settings are
+    # taken: nothing in the file may change how Python starts (PYTHONPATH, PYTHONSTARTUP, ...).
     $saved = @{}
     foreach ($line in Get-Content $EnvFile -ErrorAction SilentlyContinue) {
-        if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$' -and -not $line.TrimStart().StartsWith('#')) {
+        if ($line -cmatch '^\s*(AISIGNX_[A-Z0-9_]+)\s*=\s*(.*?)\s*$') {
             $saved[$Matches[1]] = [Environment]::GetEnvironmentVariable($Matches[1], 'Process')
             [Environment]::SetEnvironmentVariable($Matches[1], $Matches[2].Trim('"'), 'Process')
         }
@@ -224,9 +325,20 @@ function Invoke-Flask([string[]]$flaskArgs) {
         foreach ($k in $saved.Keys) { [Environment]::SetEnvironmentVariable($k, $saved[$k], 'Process') }
     }
 }
-if ($upgrade -and -not $DryRun -and (Test-Path (Join-Path $Venv 'Scripts\flask.exe')) -and (Test-Path (Join-Path $DataDir 'instance\aisignx.db'))) {
+if ($upgrade -and (Test-Path (Join-Path $DataDir 'instance\aisignx.db'))) {
     Step 'Backing up the database before upgrading'
-    try { Invoke-Flask @('backup', 'create') | ForEach-Object { Write-Host "    $_" } } catch { Warn "Could not make a backup ($($_.Exception.Message)); continuing. Copy $DataDir\instance by hand if unsure." }
+    if ($SkipBackup) { Warn 'Skipped, as asked (-SkipBackup).' }
+    elseif ($DryRun) { Write-Host '    [dry run] flask backup create (a failure stops the upgrade)' -ForegroundColor DarkGray }
+    else {
+        $why = ''
+        if (-not (Test-Path (Join-Path $Venv 'Scripts\flask.exe'))) { $why = "the installed Python environment $Venv is missing" }
+        else { try { Invoke-Flask @('backup', 'create') | ForEach-Object { Write-Host "    $_" } } catch { $why = $_.Exception.Message } }
+        if ($why) {
+            # Nothing has been changed yet: start the old version again and stop.
+            if (-not $NoService -and (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue)) { Start-ScheduledTask -TaskName $TaskName }
+            throw "The backup before the upgrade failed ($why). Nothing was upgraded. Copy $DataDir\instance somewhere safe by hand, then run this again with -SkipBackup."
+        }
+    }
 }
 Do-It "copy the server to $App" {
     $new = "$App.new"
@@ -244,8 +356,9 @@ Ok "Copied the server to $App"
 Step 'Python environment'
 Do-It "create $Venv and install the packages" {
     if (-not (Test-Path (Join-Path $Venv 'Scripts\python.exe'))) { & $py -m venv $Venv; if ($LASTEXITCODE) { throw 'Could not create the Python environment.' } }
-    & (Join-Path $Venv 'Scripts\python.exe') -m pip install --quiet --upgrade pip
-    & (Join-Path $Venv 'Scripts\python.exe') -m pip install --quiet -r (Join-Path $App 'requirements.txt')
+    # requirements.txt is a hashed lock (tools\lock-deps.ps1): every file pip downloads must match a pinned hash.
+    # pip itself is not upgraded, so nothing unhashed comes from PyPI; the pip that ships with Python 3.10+ works.
+    & (Join-Path $Venv 'Scripts\python.exe') -m pip install --quiet --require-hashes -r (Join-Path $App 'requirements.txt')
     if ($LASTEXITCODE) { throw 'Installing the Python packages failed (is the internet reachable?).' }
 }
 Ok 'Packages installed'
@@ -267,31 +380,70 @@ AISIGNX_LOG_DIR=$LogDir
         Write-Host '    Created' -ForegroundColor Green
     } else { Write-Host '    Kept your existing settings' -ForegroundColor Green }
 }
+function Get-EnvValue([string]$name) {
+    foreach ($l in @(Get-Content -LiteralPath $EnvFile -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+        if ($l -cmatch "^\s*$name\s*=\s*(.*?)\s*$") { return $Matches[1].Trim('"') }
+    }
+    return ''
+}
+function Set-EnvLine([string]$name, [string]$value) {
+    # Replace the line NAME=... (or add it). The file is rewritten in place, so it keeps its permissions.
+    $done = $false
+    $new = foreach ($l in @(Get-Content -LiteralPath $EnvFile -Encoding UTF8)) {
+        if ($l -cmatch "^\s*$name\s*=") { if (-not $done) { "$name=$value"; $done = $true } } else { $l }
+    }
+    if (-not $done) { $new = @($new) + "$name=$value" }
+    [IO.File]::WriteAllLines($EnvFile, [string[]]@($new), (New-Object Text.UTF8Encoding $false))
+}
 # The service runs as LOCAL SERVICE: it has neither this session's PATH nor access to a user profile, where winget puts
-# ffmpeg. So copy ffmpeg and ffprobe next to the data and point the settings file at them.
-Do-It 'point the server at ffmpeg and ffprobe' {
+# ffmpeg. So copy ffmpeg and ffprobe into the program folder (read-only to LOCAL SERVICE) and point the settings at them.
+# A path you set yourself in AISIGNX_FFMPEG / AISIGNX_FFPROBE is left alone.
+Do-It "point the server at ffmpeg and ffprobe (copies in $ToolsDir)" {
+    $plan = @()
+    foreach ($n in 'ffmpeg', 'ffprobe') {
+        $key = "AISIGNX_$($n.ToUpper())"
+        $cur = Get-EnvValue $key
+        if (-not $cur -or $cur -ieq (Join-Path $OldToolsDir "$n.exe") -or $cur -ieq (Join-Path $ToolsDir "$n.exe")) { $plan += $n }
+        else { Ok "Kept your own $key=$cur" }
+    }
+    if (-not $plan) { return }
     $found = @{}
     foreach ($n in 'ffmpeg', 'ffprobe') {
         $c = Get-Command "$n.exe" -ErrorAction SilentlyContinue
+        # Only this administrator's own winget folder: a copy from another user's profile would run as LOCAL SERVICE.
         $p = if ($c) { $c.Source } else {
-            Get-ChildItem -Path "$env:SystemDrive\Users\*\AppData\Local\Microsoft\WinGet\Packages\Gyan.FFmpeg*" -Recurse -Filter "$n.exe" -ErrorAction SilentlyContinue |
+            Get-ChildItem -Path "$env:LOCALAPPDATA\Microsoft\WinGet\Packages\Gyan.FFmpeg*" -Recurse -Filter "$n.exe" -ErrorAction SilentlyContinue |
                 Select-Object -First 1 -ExpandProperty FullName
         }
         if ($p) { $found[$n] = $p }
     }
-    if ($found.Count -eq 2 -and (Test-Path $EnvFile) -and -not (Select-String -Path $EnvFile -Pattern '^AISIGNX_FFMPEG=' -Quiet)) {
-        $tools = Join-Path $DataDir 'tools'
-        New-Item -ItemType Directory -Force -Path $tools | Out-Null
-        foreach ($n in 'ffmpeg', 'ffprobe') { Copy-Item -Force $found[$n] (Join-Path $tools "$n.exe") }
-        Add-Content -Path $EnvFile -Encoding ASCII -Value "AISIGNX_FFMPEG=$tools\ffmpeg.exe`r`nAISIGNX_FFPROBE=$tools\ffprobe.exe"
-        Ok "ffmpeg copied to $tools and set in the settings file"
-    } elseif ($found.Count -lt 2) { Warn 'ffmpeg and ffprobe were not found; videos will upload without a length or thumbnail. Install ffmpeg, then run this installer again.' }
+    if ($found.Count -lt 2) {
+        Warn 'ffmpeg and ffprobe were not found; videos will upload without a length or thumbnail. Install ffmpeg, then run this installer again.'
+        if ((Get-EnvValue 'AISIGNX_FFMPEG') -ieq (Join-Path $OldToolsDir 'ffmpeg.exe')) { Warn "The settings still point at the old copy in $OldToolsDir." }
+        return
+    }
+    # Never write through a link: the copy runs as administrator.
+    foreach ($p in @($InstallDir, $ToolsDir)) { if (Test-Link $p) { throw "$p is a link (a junction or symbolic link), not a real folder. Remove the link and run this again." } }
+    New-Item -ItemType Directory -Force -Path $ToolsDir | Out-Null
+    foreach ($n in $plan) {
+        $dest = Join-Path $ToolsDir "$n.exe"
+        if (Test-Link $dest) { throw "$dest is a link, not a real file. Remove it and run this again." }
+        if ($found[$n] -ine $dest) { Copy-Item -LiteralPath $found[$n] -Destination $dest -Force }
+        Set-EnvLine "AISIGNX_$($n.ToUpper())" $dest
+    }
+    Ok "ffmpeg copied to $ToolsDir and set in the settings file"
+    # The copies older versions made in the data folder: nothing points at them any more. Remove-Tree never follows a link.
+    if ((Test-Path -LiteralPath $OldToolsDir) -and -not (Test-Link $OldToolsDir) -and -not (Get-ChildItem -LiteralPath $OldToolsDir -Force | Where-Object { $_.Name -notin 'ffmpeg.exe', 'ffprobe.exe' }) -and
+        -not ((Get-EnvValue 'AISIGNX_FFMPEG') -ilike "$OldToolsDir\*") -and -not ((Get-EnvValue 'AISIGNX_FFPROBE') -ilike "$OldToolsDir\*")) {
+        Remove-Tree $OldToolsDir
+        Ok "Removed the old copies in $OldToolsDir"
+    }
 }
 if (-not $NoService) {
-    Do-It 'let LOCAL SERVICE read the program and write the data' {
-        & icacls.exe $InstallDir /grant '*S-1-5-19:(OI)(CI)RX' /T /Q | Out-Null
-        & icacls.exe $DataDir /grant '*S-1-5-19:(OI)(CI)M' /T /Q | Out-Null
-        & icacls.exe $DataDir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-19:(OI)(CI)M' /Q | Out-Null
+    Do-It 'let LOCAL SERVICE read the program and the settings, and write the rest of the data' {
+        # No /T: inheritance reaches the files, and a folder with its own permissions (the agent's) keeps them.
+        Set-Permissions $InstallDir /grant '*S-1-5-19:(OI)(CI)RX'
+        Protect-DataDir
     }
 }
 
@@ -299,21 +451,52 @@ Step 'Database'
 Do-It 'apply database migrations' { Invoke-Flask @('db', 'upgrade') 2>&1 | Select-Object -Last 3 | ForEach-Object { Write-Host "    $_" } }
 Ok 'Database is up to date'
 
+# --- The setup link -----------------------------------------------------------------------------------------------------
+# Until an admin exists the wizard answers only on this PC (http://localhost:<port>/setup/) or to a one-time link.
+function Get-SetupLinkArgs {
+    # Plain http on the server's port; with nginx in front (setup-nginx.ps1), https on nginx's port.
+    if (Test-Path -LiteralPath $NginxConf) {
+        $m = Select-String -LiteralPath $NginxConf -Pattern $ListenSsl | Select-Object -First 1
+        if ($m) { return @('--https', '--port', $m.Matches[0].Groups[1].Value) }
+    }
+    if ($Https -and $DryRun) { return @('--https', '--port', '443') }   # nginx is not set up in a dry run
+    return @('--port', "$Port")
+}
+function Show-SetupLink {
+    Step 'Finish setup'
+    $linkArgs = @('setup', 'url', '--if-needed') + @(Get-SetupLinkArgs)
+    if ($DryRun) { Write-Host "    [dry run] flask $($linkArgs -join ' ')" -ForegroundColor DarkGray; return }
+    $again = if ($NoService) { 'run this installer again with -NoService' } else { "run as administrator: powershell -ExecutionPolicy Bypass -File `"$SetupLink`"" }
+    $out = @()
+    try { $out = @(Invoke-Flask $linkArgs) } catch { Warn "Could not make the setup link ($($_.Exception.Message))." }
+    if ($out -match '^Setup is already done') { Ok 'Setup is already done: sign in with the admin account.'; return }
+    if (-not $out) {
+        Ok "Finish setup in a browser on this PC at http://localhost:$Port/setup/. For a link that works from another PC, $again"
+        return
+    }
+    # The CLI's own hint names bare `flask setup url`; on an installed server the right command is the one below.
+    foreach ($line in $out) { Write-Host "    $line" }
+    Ok "Finish setup in a browser on this PC at http://localhost:$Port/setup/, or from another PC with one of the setup links above (valid for 24 hours)."
+    Write-Host "    For a new link (the old one then stops working), $again"
+}
+
 if ($NoService) {
     Step 'Done (no service registered, as asked)'
     Ok "Start it by hand: cd `"$App`"; & `"$Venv\Scripts\flask.exe`" --app wsgi serve --port $Port"
+    Show-SetupLink
     return
 }
 
 # --- The service: a Scheduled Task at start-up ----------------------------------------------------------------------------
 Step 'Starting with the system'
-$runner = Join-Path $InstallDir 'run-server.ps1'
+$runner = $Runner
 Do-It "write $runner" {
     @"
 # Started by the Scheduled Task '$TaskName' at boot. Loads the settings, migrates the database, runs the server.
 `$ErrorActionPreference = 'Stop'
+# Only AiSignX settings (AISIGNX_*): nothing in the settings file may change how Python starts.
 Get-Content '$EnvFile' | ForEach-Object {
-    if (`$_ -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$' -and -not `$_.TrimStart().StartsWith('#')) {
+    if (`$_ -cmatch '^\s*(AISIGNX_[A-Z0-9_]+)\s*=\s*(.*?)\s*$') {
         [Environment]::SetEnvironmentVariable(`$Matches[1], `$Matches[2].Trim('"'), 'Process')
     }
 }
@@ -323,6 +506,32 @@ Set-Location '$App'
 & '$Venv\Scripts\flask.exe' --app wsgi serve --host 0.0.0.0 --port $Port *>> '$LogDir\service.log'
 exit `$LASTEXITCODE
 "@ | Set-Content -Path $runner -Encoding UTF8
+}
+# Read-only to LOCAL SERVICE like the rest of the program folder (inherited), so only an administrator can change it.
+Do-It "write $SetupLink (makes a new setup link)" {
+    @"
+# Makes a new one-time link to the AiSignX setup wizard (valid 24 hours, until the admin account exists).
+# The previous link stops working. Written by install-server.ps1; an upgrade rewrites it. Run it as administrator:
+#   powershell -ExecutionPolicy Bypass -File "$SetupLink"
+# Options are passed on to flask setup url, for example: --host signs.example.lan
+#Requires -RunAsAdministrator
+`$ErrorActionPreference = 'Stop'
+# Only AiSignX settings (AISIGNX_*): nothing in the settings file may change how Python starts.
+Get-Content -LiteralPath '$EnvFile' | ForEach-Object {
+    if (`$_ -cmatch '^\s*(AISIGNX_[A-Z0-9_]+)\s*=\s*(.*?)\s*$') {
+        [Environment]::SetEnvironmentVariable(`$Matches[1], `$Matches[2].Trim('"'), 'Process')
+    }
+}
+# With nginx in front (setup-nginx.ps1) the links use HTTPS on nginx's port.
+`$linkArgs = @('--port', '$Port')
+if (Test-Path -LiteralPath '$NginxConf') {
+    `$m = Select-String -LiteralPath '$NginxConf' -Pattern '$ListenSsl' | Select-Object -First 1
+    if (`$m) { `$linkArgs = @('--https', '--port', `$m.Matches[0].Groups[1].Value) }
+}
+Set-Location -LiteralPath '$App'
+& '$Venv\Scripts\flask.exe' --app wsgi setup url @linkArgs @args
+exit `$LASTEXITCODE
+"@ | Set-Content -Path $SetupLink -Encoding UTF8
 }
 Do-It "register the scheduled task '$TaskName' (runs at start-up as LOCAL SERVICE, restarts on failure)" {
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File `"$runner`""
@@ -354,9 +563,6 @@ if (-not $NoStart) {
 
 Step 'Done'
 Ok 'AiSignX is installed and will start with this computer.'
-$ips = Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } | Select-Object -First 3 -ExpandProperty IPAddress
-foreach ($ip in $ips) { Ok "Open http://${ip}:$Port in a browser to finish setup (create the admin account)." }
-if (-not $ips) { Ok "Open http://localhost:$Port in a browser to finish setup (create the admin account)." }
 Write-Host "    Settings: $EnvFile    Data: $DataDir    Log: $LogDir\service.log"
 if ($Https) {
     Step 'HTTPS with nginx'
@@ -364,4 +570,6 @@ if ($Https) {
 } else {
     Write-Host '    For HTTPS (recommended on shared networks) run scripts\setup-nginx.ps1 afterwards, or install again with -Https.'
 }
+# After nginx, so the links use HTTPS when nginx is in front.
+Show-SetupLink
 if ($upgrade) { Write-Host "    The previous version is kept in $App.prev (delete it when you are happy)." }

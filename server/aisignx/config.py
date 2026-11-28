@@ -16,6 +16,8 @@ Secrets never live in this file. Supported variables:
                           changes to screens at minute boundaries (default: on)
     AISIGNX_PROXY_HOPS    number of reverse proxies in front of the app whose
                           X-Forwarded-* headers are trusted (default: 0 = none)
+    AISIGNX_TRUSTED_PROXIES  addresses or networks those proxies connect from, or "*"
+                          (default: this computer only, 127.0.0.0/8 and ::1)
 
 Operations (Phase 6). Everything below is per process: run one server process.
 
@@ -118,6 +120,7 @@ def build_config(instance_path: str) -> dict:
         "PAIRING_MAX_PENDING": 50,
         "PAIRING_MAX_PENDING_PER_IP": 10,
         "PROXY_HOPS": int(os.environ.get("AISIGNX_PROXY_HOPS") or 0),
+        "TRUSTED_PROXIES": (os.environ.get("AISIGNX_TRUSTED_PROXIES") or "").strip(),
         # Operations.
         "LOG_DIR": os.environ.get("AISIGNX_LOG_DIR") or str(data_root / "logs"),
         "LOG_LEVEL": (os.environ.get("AISIGNX_LOG_LEVEL") or "INFO").strip().upper(),

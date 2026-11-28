@@ -35,6 +35,54 @@ processes or workers anyway, screens still pick up changes, but only within abou
 **Database.** SQLite runs in WAL mode. Keep `server/instance` on a local disk, never on a
 network share.
 
+## Python libraries
+
+The server's libraries are locked: `server/requirements.txt` lists every package with an exact
+version and a SHA-256 hash, so pip refuses a file that changed on PyPI. One lock works on Windows
+and Linux and on Python 3.10 to 3.14 (a few packages have a separate line for Python 3.10).
+
+These installs use `pip install --require-hashes`, and none of them upgrades pip first (an unhashed
+`pip install --upgrade pip` would fetch pip itself without a check):
+
+| Install | Lock |
+|---|---|
+| `scripts\install-server.ps1` (Windows service) | `requirements.txt` |
+| `scripts/install-server.sh` (Linux service) | `requirements.txt` |
+| The Docker image (`Dockerfile`) | `requirements.txt` |
+| `scripts\install.ps1` and `scripts/install.sh` (development copy) | `requirements-dev.txt` (adds pytest and pip-audit) |
+
+The one-line installers (`get-aisignx.ps1`, `get-aisignx.sh`) run `install-server`, so they use the
+same lock. Anything you install by hand into the venv (for example uv) is not covered.
+
+| File | What it is |
+|---|---|
+| `requirements.in` | The runtime libraries as version ranges. Edit this one. |
+| `requirements.txt` | Compiled from `requirements.in`: exact pins and hashes. Do not edit by hand. |
+| `requirements-dev.in` | The runtime libraries plus test tools (pytest, pip-audit). |
+| `requirements-dev.txt` | Compiled from `requirements-dev.in`, same versions as `requirements.txt`. |
+
+A server only needs `requirements.txt`. The development install scripts already install the dev
+lock; to add it to an existing venv by hand:
+
+```powershell
+cd server
+.venv\Scripts\python -m pip install --require-hashes -r requirements-dev.txt
+.venv\Scripts\python -m pytest
+```
+
+**Change a library.** The locks are compiled with [uv](https://docs.astral.sh/uv/)
+(`.venv\Scripts\python -m pip install uv` once). From the repository folder:
+
+```powershell
+powershell -File tools\lock-deps.ps1                      # after editing a .in file
+powershell -File tools\lock-deps.ps1 -Upgrade cryptography  # newest version inside its range
+powershell -File tools\lock-deps.ps1 -Upgrade pillow,waitress  # several (or: -Upgrade pillow waitress)
+powershell -File tools\lock-deps.ps1 -UpgradeAll            # newest of everything
+```
+
+The script keeps the versions already locked unless you ask for an upgrade, and runs
+`pip-audit` on both locks when it is installed. Commit the `.in` and `.txt` files together.
+
 ## Settings and data folders
 
 Settings are environment variables. Put them in `server/.env` (read at start-up; the service
@@ -52,7 +100,8 @@ none of them set.
 | `AISIGNX_LOG_DIR` | `logs` beside `instance/` | `aisignx.log`, rotated at 5 MB, 5 files. |
 | `AISIGNX_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. |
 | `AISIGNX_SECURE_COOKIES` | off | `1` marks cookies Secure. Set it once the admin is only used over HTTPS ([https.md](https.md)). |
-| `AISIGNX_PROXY_HOPS` | `0` | Number of reverse proxies in front whose `X-Forwarded-*` headers are trusted. |
+| `AISIGNX_PROXY_HOPS` | `0` | Number of reverse proxies in front whose `X-Forwarded-*` headers are trusted ([https.md](https.md)). |
+| `AISIGNX_TRUSTED_PROXIES` | this computer only | Where those proxies may connect from: addresses or networks, separated by commas (`127.0.0.1, 172.18.0.0/16`), or `*` for any. Headers from other addresses are ignored. Only used with `AISIGNX_PROXY_HOPS` above `0`. |
 | `AISIGNX_MAX_UPLOAD_MB` | `2048` | Largest upload (media, Downloads files, backup archives). |
 | `AISIGNX_MAX_STREAMS` | `50` | Open live-update connections. `serve` starts this plus 16 threads. |
 | `AISIGNX_SCHEDULE_TICKER` | on | `0` turns off the per-minute push of schedule changes ([scheduling.md](scheduling.md)). |

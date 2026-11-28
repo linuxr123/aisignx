@@ -14,14 +14,29 @@ screens (or browser tabs at `/player`) for sync tests.
 | # | Step | Expect | Result |
 |---|---|---|---|
 | A1 | Windows: `powershell -ExecutionPolicy Bypass -File scripts\install-server.ps1 -DryRun -Yes` | Lists every step, changes nothing | |
-| A2 | Windows: run it for real (accept the admin prompt) | Ends with "AiSignX is installed", prints an address | |
-| A3 | Open that address from another PC on the LAN | Setup wizard (create admin) appears | |
+| A2 | Windows: run it for real (accept the admin prompt) | Ends with "AiSignX is installed" and a "Finish setup" step with setup links (`/setup/?token=...`) | |
+| A3 | From another PC on the LAN, open `http://<server>:5000/setup/` without the token; then open a printed setup link | First "Page not found" (404); with the link, the setup wizard (create admin) | |
+| A3a | On the server PC, open `http://localhost:5000/setup/` (before creating the admin) | Wizard opens without a link | |
+| A3b | As administrator: `powershell -ExecutionPolicy Bypass -File "C:\Program Files\AiSignX\setup-link.ps1"`; try the old link, then the new one | New link printed; the old one gives 404, the new one opens the wizard; Audit log shows "Setup link made" | |
+| A3c | Run `setup-link.ps1` from a PowerShell that is not elevated | Refused ("running as Administrator") | |
 | A4 | Reboot the PC, do not log in, wait 2 min, open the address | Server is up (starts with the computer) | |
 | A5 | Task Scheduler: end the "AiSignX Server" task's process | It comes back within ~1 min | |
-| A6 | Run the installer again (upgrade) | "Backing up the database", server back up, data still there, `app.prev` exists | |
+| A6 | Run the installer again (upgrade) | "Backing up the database", server back up, data still there, `app.prev` exists; "Setup is already done" once the admin exists | |
+| A6a | Upgrade with a failing backup (for example rename `C:\Program Files\AiSignX\venv` first, or lock `instance\aisignx.db`) | "The backup before the upgrade failed", nothing upgraded, old server started again | |
+| A6b | Same, with `-SkipBackup` | Warns "Skipped, as asked", upgrades | |
+| A6c | ffmpeg: on an old install whose `aisignx.env` has `AISIGNX_FFMPEG=C:\ProgramData\AiSignX\tools\ffmpeg.exe`, upgrade | The line now points at `C:\Program Files\AiSignX\tools`, `C:\ProgramData\AiSignX\tools` is gone, a video upload gets a length and thumbnail | |
+| A6d | Put your own path in `AISIGNX_FFMPEG`, upgrade | "Kept your own AISIGNX_FFMPEG", the line is unchanged | |
+| A6e | `icacls "C:\Program Files\AiSignX\tools"`, `icacls "C:\Program Files\AiSignX\setup-link.ps1"` | LOCAL SERVICE has read and execute (RX) only | |
 | A7 | `-Uninstall`, then check `C:\ProgramData\AiSignX` | Service gone, data kept | |
-| A8 | Linux (best effort, never run): `sudo ./scripts/install-server.sh`, then `systemctl status aisignx`, reboot | Running, survives reboot | |
-| A9 | Linux: `sudo ./scripts/install-server.sh --uninstall` | Service removed, data kept | |
+| A7a | Install the Windows agent, then `-Uninstall` the server | `app`, `venv`, `tools`, `run-server.ps1`, `setup-link.ps1` gone; `C:\Program Files\AiSignX\Agent` and the agent still work | |
+| A8 | Linux (best effort, never run): `sudo ./scripts/install-server.sh`, then `systemctl status aisignx`, reboot | Running, survives reboot; the end prints setup links | |
+| A8a | Linux: `sudo /opt/aisignx/setup-link.sh`; then `ls -l /var/lib/aisignx/instance/setup-token.sha256` | New link; the file is owned by `aisignx` | |
+| A9 | Linux: `sudo ./scripts/install-server.sh --uninstall` | Service removed, data kept, `/opt/aisignx/setup-link.sh` gone | |
+| A10 | nginx (Windows): on an install made with the old `setup-nginx.ps1 -AutoUpdate`, run `scripts\setup-nginx.ps1` again (no options) | The SYSTEM task "AiSignX nginx update" is gone; nginx is downloaded again into an admin-only folder | |
+| A11 | `icacls C:\ProgramData\AiSignX\nginx`, `icacls C:\ProgramData\AiSignX\tls`, `icacls C:\ProgramData\AiSignX\aisignx.env` | LOCAL SERVICE: read only on nginx (except its logs, temp and state folders), tls and aisignx.env | |
+| A12 | With nginx running as LOCAL SERVICE: browse a few pages, then replace the certificate on System > HTTPS | `nginx\app\logs\access.log` grows, uploads work (temp), the reload task picks up the new certificate | |
+| A13 | `install-server.ps1 -Https` on a fresh machine | The setup links at the end are `https://...` (nginx's port), and open the wizard | |
+| A14 | Docker: `docker compose up -d`, then `docker compose logs aisignx` | The log shows a setup link (`/setup/?token=...`); it opens the wizard | |
 
 macOS is dropped: the install script still has a launchd branch, but it is not supported and not tested.
 

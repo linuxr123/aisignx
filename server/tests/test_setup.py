@@ -1,7 +1,15 @@
-from aisignx.extensions import db
-from aisignx.models import Setting, User
+import hashlib
+import json
+import re
+from pathlib import Path
 
-from .conftest import PASSWORD, make_user
+import pytest
+
+from aisignx.extensions import db
+from aisignx.models import AuditLog, Setting, User
+from aisignx.setup import link
+
+from .conftest import PASSWORD, make_csrf_app, make_user
 
 
 def _setup_data(**overrides):
@@ -58,3 +66,156 @@ def test_wizard_gone_after_setup(app, client):
     assert client.post("/setup/", data=_setup_data(username="intruder")).status_code == 404
     with app.app_context():
         assert User.query.filter_by(username="intruder").first() is None
+
+
+# --- Only this computer or the one-time link may run the wizard --------------------------
+
+REMOTE = "192.168.1.50"
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@pytest.fixture
+def instance(app, tmp_path):
+    """Keep the token file out of the real instance folder."""
+    folder = tmp_path / "instance"
+    folder.mkdir()
+    app.instance_path = str(folder)
+    return folder
+
+
+@pytest.fixture
+def remote(app, instance):
+    return _client_from(app, REMOTE)
+
+
+def _client_from(app, addr):
+    client = app.test_client()
+    client.environ_base["REMOTE_ADDR"] = addr
+    return client
+
+
+def _new_link(app) -> str:
+    with app.app_context():
+        return link.create()
+
+
+def test_remote_without_token_gets_404_everywhere(remote):
+    for path in ("/setup/", "/", "/login", "/dashboard", "/no-such-page"):
+        resp = remote.get(path)
+        assert resp.status_code == 404, path  # no redirect to /setup/, no hint
+    assert remote.post("/setup/", data=_setup_data()).status_code == 404
+    assert remote.get("/healthz").status_code == 200
+
+
+def test_remote_with_wrong_token_gets_404(app, remote):
+    _new_link(app)
+    assert remote.get("/setup/?token=not-the-token").status_code == 404
+    assert remote.get("/setup/?token=" + "x" * 5000).status_code == 404
+
+
+def test_remote_with_expired_token_gets_404(app, remote, instance):
+    token = _new_link(app)
+    path = instance / link.FILE_NAME
+    data = json.loads(path.read_text())
+    data["created"] -= link.MAX_AGE_S + 1
+    path.write_text(json.dumps(data))
+    assert remote.get(f"/setup/?token={token}").status_code == 404
+
+
+def test_session_forgets_a_replaced_link(app, remote):
+    token = _new_link(app)
+    assert remote.get(f"/setup/?token={token}").status_code == 200
+    _new_link(app)  # `flask setup url` again: the old link stops working, also in the session
+    assert remote.get("/setup/").status_code == 404
+
+
+def test_loopback_needs_no_token(client, instance):
+    assert client.get("/setup/").status_code == 200
+    v6 = client.get("/setup/", environ_base={"REMOTE_ADDR": "::1"})
+    assert v6.status_code == 200
+
+
+def test_proxied_remote_client_is_not_loopback(tmp_path, monkeypatch):
+    app = make_csrf_app(tmp_path, monkeypatch, PROXY_HOPS=1, WTF_CSRF_ENABLED=False)
+    app.instance_path = str(tmp_path)
+    resp = app.test_client().get("/setup/", headers={"X-Forwarded-For": REMOTE})
+    assert resp.status_code == 404
+    # A LAN client that skips the proxy and fakes a loopback X-Forwarded-For: its TCP peer is not loopback.
+    faker = _client_from(app, REMOTE)
+    assert faker.get("/setup/", headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 404
+    with app.app_context():
+        db.engine.dispose()
+
+
+def test_same_host_proxy_unknown_to_proxy_hops_is_not_loopback(client, instance):
+    for header in ({"X-Forwarded-For": "127.0.0.1"}, {"X-Real-IP": "127.0.0.1"},
+                   {"Forwarded": "for=127.0.0.1"}):
+        assert client.get("/setup/", headers=header).status_code == 404, header
+
+
+def test_remote_with_token_finishes_setup_through_the_session(app, remote, instance):
+    token = _new_link(app)
+    assert remote.get(f"/setup/?token={token}").status_code == 200
+    assert remote.get("/").headers["Location"].endswith("/setup/")  # the session remembers the link
+    resp = remote.post("/setup/", data=_setup_data())  # no ?token= on the POST
+    assert resp.status_code == 302 and resp.headers["Location"].endswith("/dashboard")
+    with app.app_context():
+        assert User.query.filter_by(username="boss").one().role == "admin"
+        row = AuditLog.query.filter_by(action="setup.admin_created").one()
+        assert json.loads(row.detail)["access"] == "link" and row.ip == REMOTE
+    assert not (instance / link.FILE_NAME).exists()  # used up
+    assert remote.get("/dashboard").status_code == 200
+
+    # The used link no longer opens anything: the wizard is gone as before.
+    other = _client_from(app, "192.168.1.77")
+    assert other.get(f"/setup/?token={token}").status_code == 404
+    assert other.get("/login").status_code == 200
+
+
+# --- flask setup url ----------------------------------------------------------------------
+
+def test_setup_url_prints_links_and_stores_only_a_hash(app, instance, monkeypatch):
+    monkeypatch.setattr(link, "lan_ipv4", lambda: ["192.168.1.20", "10.0.0.5"])
+    result = app.test_cli_runner().invoke(args=["setup", "url", "--port", "8080"])
+    assert result.exit_code == 0, result.output
+    links = re.findall(r"http://(\S+?):8080/setup/\?token=(\S+)", result.output)
+    assert [host for host, _ in links] == ["192.168.1.20", "10.0.0.5", "localhost"]
+    token = links[0][1]
+    assert len({t for _, t in links}) == 1 and len(token) >= 43
+
+    stored = (instance / link.FILE_NAME).read_text()
+    assert token not in stored
+    assert json.loads(stored)["sha256"] == hashlib.sha256(token.encode()).hexdigest()
+    with app.app_context():
+        row = AuditLog.query.filter_by(action="setup.link_created").one()
+        assert row.via == "cli" and token not in (row.detail or "")
+
+    remote = _client_from(app, REMOTE)
+    assert remote.get(f"/setup/?token={token}").status_code == 200
+
+
+def test_setup_url_https_and_host(app, instance):
+    result = app.test_cli_runner().invoke(args=["setup", "url", "--https", "--port", "443", "--host", "localhost"])
+    assert result.exit_code == 0, result.output
+    assert re.search(r"^  https://localhost/setup/\?token=\S+$", result.output, re.M)
+    assert "in place of localhost" in result.output
+    assert result.output.count("/setup/?token=") == 1
+
+
+def test_setup_url_refuses_after_setup(app, instance):
+    (instance / link.FILE_NAME).write_text("{}")
+    make_user(app, "admin", "admin")
+    result = app.test_cli_runner().invoke(args=["setup", "url"])
+    assert result.exit_code != 0
+    assert "already done" in result.output and "token=" not in result.output
+    assert not (instance / link.FILE_NAME).exists()
+    quiet = app.test_cli_runner().invoke(args=["setup", "url", "--if-needed"])
+    assert quiet.exit_code == 0 and "already done" in quiet.output
+
+
+def test_docker_entrypoint_prints_the_setup_link():
+    text = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+    upgrade = text.index("flask --app wsgi db upgrade")
+    link_cmd = text.index("flask --app wsgi setup url --if-needed")
+    serve = text.index("exec flask --app wsgi serve")
+    assert upgrade < link_cmd < serve

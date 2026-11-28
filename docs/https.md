@@ -31,12 +31,24 @@ once: `openssl pkcs12 -in my.pfx -out all.pem -nodes`, then split the certificat
 
 **Updating nginx**
 
-- Windows: `scripts\setup-nginx.ps1 -Update` looks at nginx.org, and when the **stable** version is newer it installs it,
-  keeps your certificate and settings, checks the configuration with the new nginx, and **goes back to the old nginx by
-  itself** if the new one does not start (the old one stays in `ProgramData\AiSignX\nginx\app.old`). `-AutoUpdate` (with
-  the install) also registers a weekly task (Sunday 03:00) that does this unattended. The download is protected by HTTPS to
-  nginx.org only: nginx.org publishes PGP signatures but no checksums, and Windows cannot check PGP by itself. The SHA-256 of
-  what was installed is kept in `nginx\installed.json`. Leave `-AutoUpdate` off if you would rather update by hand.
+- Windows: update **by hand** now and then. `scripts\setup-nginx.ps1 -Update` looks at nginx.org, and when the **stable**
+  version is newer it installs it, keeps your certificate and settings, checks the configuration with the new nginx, and
+  **goes back to the old nginx by itself** if the new one does not start (the old one stays in
+  `ProgramData\AiSignX\nginx\app.old`). The download is protected by HTTPS to nginx.org only: nginx.org publishes PGP
+  signatures but no checksums, and Windows cannot check PGP by itself. The SHA-256 of what was installed is kept in
+  `nginx\installed.json`. Watch [nginx.org](https://nginx.org/) for security news, or run `-Update` once a month.
+- **`-AutoUpdate` is gone.** It registered a weekly task that ran a copy of the script as SYSTEM from a folder the server's
+  account could change, so a bug in the server could have led to full control of the PC. The switch is still accepted
+  but only prints a note. **If you used it, run `scripts\setup-nginx.ps1` again** (no options, or `-Update`): it removes
+  the weekly task "AiSignX nginx update", fixes the folder permissions, and, because the old nginx files may have been
+  changed, deletes `ProgramData\AiSignX\nginx` and downloads nginx again. The certificate and your settings stay. HTTPS is
+  down for the minute this takes.
+
+**Permissions (Windows).** nginx and its reload task run as `LOCAL SERVICE`, the same account as the server. That account may
+read and run `ProgramData\AiSignX\nginx` but change nothing in it except nginx's `logs` and `temp` folders and `state` (the
+reload marker). It may change the files in `tls` (the HTTPS page writes them) but not the folder itself, and it may only read
+`aisignx.env`. Nothing runs as SYSTEM. Each run of `setup-nginx.ps1` checks this again before it runs anything from the nginx
+folder as administrator. These checks are tested on scratch folders only, not yet on a real install.
 - Linux: nginx comes from your distribution, so security updates arrive with the system's own updates;
   `sudo scripts/setup-nginx.sh --update` upgrades the package now and checks the configuration.
 
@@ -96,6 +108,25 @@ Caddy profile (see [docker.md](docker.md#https-with-caddy)).
      with two proxies in a row (for example Cloudflare in front of nginx). Leave it at `0`
      without a proxy: otherwise anyone could fake those headers, and with them the IP address
      that the login limit and the audit log record.
+     AiSignX reads these headers only when the proxy connects from this computer (nginx or IIS on
+     the server). A proxy on another machine must be listed in `AISIGNX_TRUSTED_PROXIES` (for
+     example `10.0.0.5`, or `10.0.0.5, 172.18.0.0/16`; `*` trusts every address). Do not list the
+     whole LAN: a screen or PC that reaches port 5000 directly could then fake its address. The
+     Docker Compose file already lists Caddy's fixed address.
+     Earlier builds of `flask --app wsgi serve` (waitress) dropped these headers, so
+     `AISIGNX_PROXY_HOPS` had no effect and every visitor showed up as `127.0.0.1`. Now the headers
+     reach AiSignX, which decides what to trust.
+     First-run setup: through the proxy, the wizard opens without the setup link only for a browser
+     on the server itself, and only with `AISIGNX_PROXY_HOPS` set. With `0`, any request that a proxy
+     passed on (any `X-Forwarded-*`, `Forwarded`, `X-Real-IP` or `Via` header) needs the link. Make
+     a new link with `setup-link.ps1` in the program folder (Windows, as administrator),
+     `sudo /opt/aisignx/setup-link.sh` (Linux) or
+     `docker compose exec aisignx flask --app wsgi setup url --host localhost` (Docker); see
+     [installing-the-server.md](installing-the-server.md). A plain TCP forwarder on the server
+     (`netsh interface portproxy`, stunnel, an SSH tunnel) adds no headers, so every visitor through
+     it counts as the server itself: finish setup before you add one.
+     This is tested against waitress in the test suite only; it has not been checked behind a real
+     nginx, Caddy or IIS yet.
    - `AISIGNX_SECURE_COOKIES=1`, so login and screen cookies are only sent over HTTPS. With this
      on, signing in over plain `http://` no longer works.
 
@@ -201,7 +232,8 @@ server {
    better for slow uploads).
 3. Add a reverse-proxy rule for the site to `http://127.0.0.1:5000`.
 4. Turn off dynamic compression for the site, or at least for `text/event-stream`.
-5. ARR sends `X-Forwarded-For` by default. Add a URL Rewrite server variable
+5. ARR sends `X-Forwarded-For` by default. Untick **Include TCP port from client IP** in the
+   Server Proxy Settings (AiSignX also strips a port if one comes through). Add a URL Rewrite server variable
    `HTTP_X_FORWARDED_PROTO` with the value `https`, and allow it under **View Server
    Variables**, so AiSignX knows the request came over HTTPS.
 6. Raise the upload limit to match `AISIGNX_MAX_UPLOAD_MB`: **Request Filtering > Edit Feature
@@ -223,6 +255,8 @@ Cloudflare (proxied DNS or a Tunnel) works, with these limits:
   way and add no "cache everything" rule.
 - Count the hops: a Tunnel (`cloudflared`) straight to AiSignX is `AISIGNX_PROXY_HOPS=1`;
   Cloudflare in front of nginx or Caddy is `2`.
+- Proxied DNS straight to AiSignX (no Tunnel, no nginx): Cloudflare connects from public
+  addresses, so also set `AISIGNX_TRUSTED_PROXIES` to Cloudflare's published IP ranges.
 - Turn off **Rocket Loader** and other features that rewrite pages for the AiSignX host name.
 
 ## Players, the add-in and a private CA

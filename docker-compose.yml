@@ -3,7 +3,8 @@
 #   docker compose --profile https up -d    adds Caddy for HTTPS on ports 80/443
 #
 # One replica only: live updates, jobs and rate limits live in one process.
-# The setup wizard runs on the first visit; there are no default credentials.
+# There are no default credentials. Until an admin exists, the setup wizard opens only with the
+# one-time link printed at start: docker compose logs aisignx
 # See docs/docker.md and docs/https.md.
 
 services:
@@ -18,6 +19,9 @@ services:
       AISIGNX_SECRET_KEY: ${AISIGNX_SECRET_KEY:-}
       # Set to 1 with the https profile (Caddy is one proxy hop). Keep 0 without a proxy.
       AISIGNX_PROXY_HOPS: ${AISIGNX_PROXY_HOPS:-0}
+      # Only Caddy (its fixed address below) may set the visitor's address and https. Anyone who
+      # reaches port 5000 directly cannot fake theirs.
+      AISIGNX_TRUSTED_PROXIES: ${AISIGNX_TRUSTED_PROXIES:-172.31.250.10}
       # Set to 1 once the admin is reached over https:// only.
       AISIGNX_SECURE_COOKIES: ${AISIGNX_SECURE_COOKIES:-0}
       AISIGNX_MAX_UPLOAD_MB: ${AISIGNX_MAX_UPLOAD_MB:-2048}
@@ -25,6 +29,8 @@ services:
       AISIGNX_SMTP_PASSWORD: ${AISIGNX_SMTP_PASSWORD:-}
     volumes:
       - aisignx-data:/data
+    networks:
+      - aisignx
 
   caddy:
     image: caddy:2
@@ -42,6 +48,17 @@ services:
       - ./docker/Caddyfile.example:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
       - caddy-config:/config
+    networks:
+      aisignx:
+        ipv4_address: 172.31.250.10
+
+# A fixed network, so Caddy has a known address (AISIGNX_TRUSTED_PROXIES). If 172.31.250.0/24 is
+# already used on your network, change the subnet, Caddy's address and AISIGNX_TRUSTED_PROXIES together.
+networks:
+  aisignx:
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
 
 volumes:
   aisignx-data:

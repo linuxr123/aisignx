@@ -13,4 +13,7 @@ done
 
 cd /app
 flask --app wsgi db upgrade
+# Until an admin exists the wizard only answers to a one-time link: print it (a new one at every start).
+flask --app wsgi setup url --if-needed --host localhost --port 5000 \
+    || echo "aisignx: could not make the setup link; run: docker compose exec aisignx flask --app wsgi setup url --host localhost" >&2
 exec flask --app wsgi serve --host 0.0.0.0 --port 5000

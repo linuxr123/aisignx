@@ -44,6 +44,43 @@ Done since the last plan: the device agent and watchdog, signed commands, the Wi
 ### Fixed 2026-11-14
 - Videos whose MP4 index is at the end of the file (e.g. "sample-10s") stalled on Android and Windows. Uploads are now rewritten with the index at the front (lossless), and the existing file was fixed.
 
+## Unreleased: Server security (installer plan steps 1-3)
+
+The plan for a signed one-click server setup program and server update is in
+[docs/server-installer-design.md](docs/server-installer-design.md). These are its first steps. Nothing here has run on a
+real install yet; the script changes were checked with dry runs, scratch folders and static tests.
+
+### Security
+- **First-run setup is no longer open to the network.** Until an admin account exists, the setup wizard answers only to a
+  browser on the server itself, or to a one-time link (valid 24 hours, only its hash is stored, audited). Everyone else gets
+  "Page not found". Before, whoever opened the server first could create the admin. New command `flask setup url`; the
+  installers print the link at the end and install `setup-link.ps1` (Windows) or `setup-link.sh` (Linux) for a new one;
+  the Docker container prints it at every start until setup is done. A request that a proxy passed on needs the link too.
+- **Windows scripts: two ways from the server's account to administrator are closed.** `setup-nginx.ps1 -AutoUpdate` is
+  removed: its weekly SYSTEM task ran a script from a folder the server's account could change. Re-running the script
+  removes the old task, fixes the folder permissions and downloads nginx again if its files could have been changed. And
+  `aisignx.env` is now read-only to the server, and steps run as administrator read only `AISIGNX_*` settings from it (a
+  planted `PYTHONPATH` could have run code as admin at the next upgrade). Permissions are no longer set with `icacls /T`
+  on folders the server can write (it follows junctions). ffmpeg is copied to `Program Files\AiSignX\tools`, read-only to
+  the server, and only from the admin's own winget folder.
+- **Reverse proxies:** `flask --app wsgi serve` (waitress) dropped the `X-Forwarded-*` headers, so `AISIGNX_PROXY_HOPS` never
+  took effect: behind nginx every visitor showed up as `127.0.0.1` in the audit log and the sign-in limits, and as plain
+  http. The headers now reach AiSignX, which applies them only from a trusted proxy: new setting `AISIGNX_TRUSTED_PROXIES`
+  (default: this computer only; the Docker Compose file lists Caddy's fixed address). A client port in `X-Forwarded-For`
+  (IIS ARR) is dropped.
+- **Python libraries are locked with hashes.** `requirements.txt` is now compiled from `requirements.in` with exact versions and
+  hashes (`tools\lock-deps.ps1`); every installer and the Docker image install with `--require-hashes`, and pip is no
+  longer upgraded unchecked from PyPI. `packaging` is listed (it came in only through pytest). Test tools moved to
+  `requirements-dev.txt`, which the development setups install.
+- **cryptography 45.0.7 to 50.0.2:** pip-audit listed 13 known problems in 45.x (including its bundled OpenSSL). No code
+  change was needed.
+
+### Changed
+- `install-server.ps1`: a failed database backup before an upgrade now stops the upgrade (`-SkipBackup` to go on anyway);
+  uninstall keeps `Program Files\AiSignX\Agent` (the Windows agent), which it used to delete. When it asks for administrator
+  permission, the new window stays open so the setup link can be read.
+- `install-server.sh --https` now runs the nginx set-up (it came after the script's end before).
+
 ## Unreleased: Windows brightness
 
 ### Changed

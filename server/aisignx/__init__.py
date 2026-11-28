@@ -3,7 +3,6 @@ import os
 
 from dotenv import load_dotenv
 from flask import Flask, redirect, request, url_for
-from werkzeug.middleware.proxy_fix import ProxyFix
 
 from .config import build_config
 from .extensions import csrf, db, login_manager, migrate
@@ -35,8 +34,9 @@ def create_app(test_config: dict | None = None) -> Flask:
     configure_logging(app)
 
     hops = int(app.config.get("PROXY_HOPS") or 0)
-    if hops > 0:  # trust X-Forwarded-* from exactly this many reverse proxies
-        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=hops, x_proto=hops, x_host=hops)
+    if hops > 0:  # trust X-Forwarded-* from exactly this many reverse proxies (the only layer that does)
+        from .serve import trust_proxies
+        app.wsgi_app = trust_proxies(app.wsgi_app, hops, app.config.get("TRUSTED_PROXIES"))
 
     db.init_app(app)
     migrate.init_app(app, db, directory=os.path.join(os.path.dirname(app.root_path), "migrations"))
@@ -60,6 +60,8 @@ def create_app(test_config: dict | None = None) -> Flask:
     backup_cli.register(app)
     downloads_cli.register(app)
     https_cli.register(app)
+    from .setup import cli as setup_cli
+    setup_cli.register(app)
     _register_setup_guard(app)
     _register_jobs_starter(app)
     _register_template_context(app)

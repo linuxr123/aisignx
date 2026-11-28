@@ -88,8 +88,12 @@ cd server
 `serve` runs the production web server (waitress) with enough threads for your screens.
 `flask --app wsgi run` also works for a quick test at home.
 
-Open http://127.0.0.1:5000. On first start, the setup wizard asks for your organization name,
-time zone and the first admin account. There are no default passwords.
+Open http://localhost:5000/setup/ in a browser on the same computer. The setup wizard asks for your
+organization name, time zone and the first admin account. There are no default passwords. Until the admin
+account exists, other computers get "Page not found" unless they use a one-time setup link (valid for 24 hours).
+For this development copy, make one with `flask --app wsgi setup url` in `server/`. The service installers print
+one at the end and install a script for a new one; see
+[Finish setup](docs/installing-the-server.md#finish-setup).
 
 To check the system at any time, run `flask --app wsgi check --all` in `server/`, or open
 **Admin > System**. Admins also see a warning on the dashboard if a required program is missing.
@@ -112,6 +116,7 @@ Settings come from environment variables or `server/.env` (see `server/.env.exam
 | `AISIGNX_WEBSHOT_TIMEOUT` | `45` | Seconds allowed per web page screenshot |
 | `AISIGNX_MAX_STREAMS` | `50` | Most screens with a live-update connection at once; `serve` starts this many threads plus 16 |
 | `AISIGNX_PROXY_HOPS` | `0` | Number of reverse proxies in front of AiSignX; set to `1` behind nginx, Caddy or IIS |
+| `AISIGNX_TRUSTED_PROXIES` | this computer | Addresses a proxy may connect from for its headers to count (comma-separated; `*` for any); list a proxy on another machine here |
 | `AISIGNX_SCHEDULE_TICKER` | `1` | Background check that pushes schedule starts and ends to screens each minute; `0` turns it off (screens then catch up through their 30-second heartbeat) |
 | `AISIGNX_INSTANCE_DIR` | `server/instance` | Folder for the SQLite database and `secret_key` |
 | `AISIGNX_LOG_DIR` / `AISIGNX_LOG_LEVEL` | `server/logs` / `INFO` | Log folder (`aisignx.log`, 5 x 5 MB) and level |
@@ -265,12 +270,17 @@ in [docs/operations.md](docs/operations.md).
 
 ```powershell
 cd server
+.venv\Scripts\python -m pip install --require-hashes -r requirements-dev.txt   # install.ps1 / install.sh already do this
 .venv\Scripts\python -m pytest
 .venv\Scripts\flask --app wsgi db migrate -m "describe change"   # after changing models
 
 cd ..\clients\electron-client; npm ci; npm test                   # Electron client
 cd ..\android-client; .\gradlew.bat testDebugUnitTest             # Android client
 ```
+
+Python libraries are locked with exact versions and hashes. Edit the ranges in
+`server/requirements.in` (or `requirements-dev.in` for test tools), then run
+`powershell -File tools\lock-deps.ps1`; see [docs/deployment.md](docs/deployment.md#python-libraries).
 
 The PowerPoint add-in has its own build and tests (see its README). Restart the server after
 changing server code. Manual tests that need a screen or a device are in
