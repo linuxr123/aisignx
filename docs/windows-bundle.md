@@ -3,7 +3,8 @@
 A self-contained build of the AiSignX server for Windows: its own Python 3.14, the libraries and WinSW. It needs
 no Python on the target PC. It is the base for the Windows server installer, and it also runs as a portable zip.
 **ffmpeg is not in the bundle**: the setup program downloads it at install time (see below). Only built and tested
-on the build PC so far: no other Windows PC has run it yet, and no setup program exists yet.
+on the build PC so far: no other Windows PC has run it yet. The setup program that installs it is described in
+[server-setup.md](server-setup.md) (built and signed, never installed yet).
 
 ## Build it
 
@@ -40,9 +41,8 @@ signature on `python.exe`, `pythonw.exe`, `python3.dll` and `python314.dll`.
 
 ### ffmpeg: fetched at install time, not bundled
 
-AiSignX does not redistribute the GPL ffmpeg binaries. The setup program (the next step, not built yet) will
-download the pinned gyan.dev zip from its official URL at install time, refuse it unless the size and SHA-256
-match, and unpack `ffmpeg.exe`, `ffprobe.exe`, the build's `LICENSE` and `README.txt` into `<bundle>\tools\ffmpeg`.
+AiSignX does not redistribute the GPL ffmpeg binaries. The setup program ([server-setup.md](server-setup.md)) downloads the pinned gyan.dev zip from
+its official URL at install time, refuses it unless the size and SHA-256 match, and unpacks `ffmpeg.exe`, `ffprobe.exe`, the build's `LICENSE` and `README.txt` into `<bundle>\tools\ffmpeg`.
 The user so gets ffmpeg from its publisher, under its own licence. The pin lives in `sources.json`
 (`"distribution": "fetched at install time, not bundled"`), and the build copies it into **`ffmpeg-source.json`**
 at the top of the bundle for the setup program to read: `url`, `file`, `size`, `sha256`, `extract` (zip members

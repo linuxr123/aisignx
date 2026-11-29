@@ -44,6 +44,35 @@ Done since the last plan: the device agent and watchdog, signed commands, the Wi
 ### Fixed 2026-11-14
 - Videos whose MP4 index is at the end of the file (e.g. "sample-10s") stalled on Android and Windows. Uploads are now rewritten with the index at the front (lossless), and the existing file was fixed.
 
+## Unreleased: Windows server setup program (installer plan steps 12-14)
+
+Built and signed on the build PC only. It has never been installed: an install needs administrator rights, and
+no spare PC or Windows Sandbox was available. The scripts it runs pass the checks that need no administrator
+rights. See [docs/server-setup.md](docs/server-setup.md) and section R of the test checklist.
+
+### Added
+- **`AiSignX-Server-Setup-<version>.exe`** (Inno Setup 6): installs the server bundle to
+  `C:\Program Files\AiSignX\Server\versions\<version>` behind a `current` junction, with the data in
+  `C:\ProgramData\AiSignX`. Pages for the install folder, the data folder, the ports (checked to be free), the
+  firewall and ffmpeg. The finish page shows the one-time setup link and opens the setup page on this PC.
+- **ffmpeg is downloaded at install time** from the pin in the bundle's `ffmpeg-source.json` and checked by
+  SHA-256 and size. A failed download only warns; the server then runs without video conversion.
+- **The service** `AiSignX` runs under the virtual account `NT SERVICE\AiSignX` (WinSW 2.12), with delayed start,
+  restart on failure and reduced privileges. It migrates the database, makes its certificate and prints the
+  setup link itself: no Python runs as administrator.
+- **Permissions:** the program folder is read-only to the service; the data folder is closed to Users; the
+  service writes only in its own data folders; the CA and server keys are readable only by the service,
+  Administrators and SYSTEM.
+- **Firewall:** rules for the HTTPS and HTTP ports on Private (local subnet) and Domain networks, never Public.
+- **Uninstall** removes the service, the rules and the program files, and asks whether to keep the data folder
+  (default keep; `/PURGE` deletes it in a silent uninstall).
+- **Silent install:** `/VERYSILENT` with `/DATADIR=`, `/HTTPSPORT=`, `/HTTPPORT=`, `/LANHTTP=`, `/NOFFMPEG`,
+  `/NOFIREWALL`. Exit code 10 or 11 when the service could not be set up or does not answer.
+- **`tools\windows-build\Build-ServerSetup.ps1`:** checks the bundle, compiles (any compiler warning fails the
+  build) and signs the setup exe, the uninstaller and the WinSW wrapper with signtool and a DigiCert timestamp,
+  then checks all three signatures. It uses the same `AISIGNX_SIGN_THUMBPRINT` as the Windows player build.
+- **`tools\windows-build\Test-SetupScripts.ps1`:** checks the setup scripts without administrator rights.
+
 ## Unreleased: Windows server bundle review fixes
 
 Built and tested on the build PC only (Test-Bundle.ps1 end to end). The setup program that downloads ffmpeg does not

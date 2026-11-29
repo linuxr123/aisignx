@@ -287,6 +287,30 @@ Only the NVIDIA Shield has been tried. Upload the newest Android APK on Download
 | Q5 | Tick three screens on the Displays list, **Edit selected together**, change only the volume | Only the volume changes on all three; everything else is untouched | |
 | Q6 | Edit page of a Windows PC, an Android tablet and a browser screen | *Windows settings*, *Android settings* and *Browser settings* with wording for that system | |
 
+## R. Windows server setup program (docs/server-setup.md; a spare PC or VM, never your main server)
+
+Build it first: `tools\windows-build\Build-ServerSetup.ps1 -SignThumbprint <your player certificate>`. Nothing in
+this section has been run yet.
+
+| # | Do this | Expected | Result |
+|---|---|---|---|
+| R1 | Run `AiSignX-Server-Setup-<version>.exe` on a clean Windows 11 PC, accept the defaults | Pages: install folder, data folder, ports, options; ffmpeg downloads; finish page shows a setup link and opens `http://localhost:5000/setup/` | |
+| R2 | `sc.exe qc AiSignX`, `sc.exe qprivs AiSignX`, `Get-Service AiSignX` | Runs as `NT SERVICE\AiSignX`, delayed auto start, only the two privileges, Running | |
+| R3 | Create the admin in the wizard, then sign in from another PC at `https://<server>:8443/` | Works (certificate warning until the CA is trusted) | |
+| R4 | `icacls "C:\Program Files\AiSignX\Server"`, `icacls C:\ProgramData\AiSignX`, `icacls C:\ProgramData\AiSignX\tls\ca.key` | As in "Permissions": no Users entry on the data folder; the key only for the service, Administrators, SYSTEM | |
+| R5 | As a normal (non-admin) user, try to open `C:\ProgramData\AiSignX` | Access denied | |
+| R6 | Upload a video, add a web page | Video gets a duration and thumbnail (ffmpeg); web page gets a screenshot (Edge under the virtual account) | |
+| R7 | Reboot, do not sign in, wait 2 minutes | Server answers | |
+| R8 | End the `python.exe` of the service in Task Manager | The service starts it again within about 10 seconds | |
+| R9 | Pull the network cable, run setup again | ffmpeg download fails with a warning; setup finishes; the server runs | |
+| R10 | Setup with a port in use (start something on 8443 first) | The Ports page says which program uses it | |
+| R11 | Silent: `setup.exe /VERYSILENT /SUPPRESSMSGBOXES /HTTPSPORT=9443 /HTTPPORT=5080 /NOFFMPEG /LOG=C:\Windows\Temp\s.log`; `echo $LASTEXITCODE` | Exit 0, server on 9443/5080, firewall rules for both ports | |
+| R12 | On a Public network, with the firewall option | Finish page notes that the network is Public | |
+| R13 | Uninstall, answer **Yes** (keep) | Service, firewall rules and program folder gone; `C:\ProgramData\AiSignX` still there; `C:\Program Files\AiSignX\Agent` untouched | |
+| R14 | Install again | Uses the kept data folder; no new setup link (admin exists); paired screens reconnect | |
+| R15 | `unins000.exe /VERYSILENT /PURGE` | The data folder is deleted too | |
+| R16 | Windows 10 1809 and Server 2022 | Same as R1 to R3 | |
+
 ---
 
 **Report back with:** the row numbers that failed and what you saw (a screenshot helps). Logs: Admin > Logs, and

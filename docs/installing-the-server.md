@@ -8,6 +8,10 @@ Three ways, from easiest to most manual:
 | Windows 10/11 or Windows Server | `scripts\install-server.ps1` | Yes (Scheduled Task) |
 | Linux with systemd (Debian, Ubuntu, Fedora, ...) | `scripts/install-server.sh` | Yes (systemd service) |
 
+Coming next on Windows: a signed setup program, `AiSignX-Server-Setup-<version>.exe`, that brings its own Python and
+runs the server as a Windows service under its own account. It is built but has not been tried on a real install;
+see [server-setup.md](server-setup.md).
+
 macOS is not supported. `install-server.sh` still contains a launchd branch from earlier work; it is not
 maintained or tested, and these docs do not cover it.
 

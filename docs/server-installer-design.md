@@ -1,7 +1,8 @@
 # Server installer for Windows: design
 
-Status: **planned, not built.** This is the plan for a signed one-click setup program for the AiSignX server on Windows and for
-the one-click server update. Nothing here has been run on a real PC yet. Docker stays the route for Linux.
+Status: **partly built.** This is the plan for a signed one-click setup program for the AiSignX server on Windows and for
+the one-click server update. Steps 1 to 14 are built (the setup program compiles and is signed; see
+[server-setup.md](server-setup.md)), but nothing here has been installed on a real PC yet. Docker stays the route for Linux.
 
 ## Decided by the owner (2026-11-28)
 
@@ -39,6 +40,9 @@ the one-click server update. Nothing here has been run on a real PC yet. Docker 
 - **Installer:** Inno Setup 6, fixed AppId, signed installer and uninstaller. Files go to
   `C:\Program Files\AiSignX\Server\versions\<version>` behind a `current` junction (never into the parent `AiSignX` folder,
   which also holds the Windows agent). Silent switches: `/VERYSILENT /HTTPSPORT= /HTTPPORT= /LANHTTP= /PURGE`.
+  *Built (steps 12 to 14): `packaging/windows/aisignx-server.iss`, the scripts in `packaging/windows/server-setup`,
+  `tools/windows-build/Build-ServerSetup.ps1`; also `/DATADIR=`, `/NOFFMPEG`, `/NOFIREWALL`. `/PURGE` is an
+  uninstaller switch. Compiled and signed on the build PC; never installed. See [server-setup.md](server-setup.md).*
 
 ## How it runs
 
@@ -56,9 +60,16 @@ the one-click server update. Nothing here has been run on a real PC yet. Docker 
   connections wait in the selector until they send something (`aisignx/webserver.py`).*
 - **Firewall:** one rule bound to the service: Private networks from the local subnet, Domain networks from anywhere, Public
   never. On a Public network the finish page offers to make it Private.
+  *Built differently (simpler, 2026-11-29): two rules (Private from the local subnet, Domain) bound to the two ports, not
+  to the service, because a service-bound rule for `python.exe` started by WinSW through a junction is untested. On a
+  Public network the finish page only says how to make it Private; it does not change it.*
 - **First run:** until an admin exists, the setup wizard answers only on the server PC itself (loopback) or with a one-time
   link (`flask setup url`). The finish page opens `http://localhost:5000/setup`. The wizard's last step shows the addresses for
   screens, a QR code and the certificate fingerprint. No default passwords.
+  *Built: setup does not run `flask setup url` (that would run Python as admin). `service_entry` makes the link with the same
+  code on every start while setup is not done and prints it into the service log; setup reads it from
+  `<data>\logs\service\AiSignX.out.log` and shows it on the finish page. Migrations and the CA are also left to
+  `service_entry` under the service account, as planned above.*
 - **Hardening:** the app reads only `AISIGNX_ENV_FILE` (or `server\.env`), with no search up the folder tree. Any script that
   runs as admin reads only `AISIGNX_*` keys. Cookies are Secure unless LAN HTTP is "full". New System checks: the program folder
   is not writable by the running account, the service account, the ffmpeg version, certificate days left.
@@ -151,7 +162,8 @@ shown only when a release key is built in and the helper exists.
 | 21 | Docs and testing checklist | 0.75 |
 | 22 | Owner trials on clean PCs (Windows 10 and 11, Server 2022, the Galaxy Tab and the Shield) | 1.5 |
 
-About 22 working days in all. Steps 1 to 3, 6 to 8 and 8a are done (see CHANGELOG); the step 7 soak test passed, so
+About 22 working days in all. Steps 1 to 14 are built (see CHANGELOG); 8b to 8d and 12 to 14 are unit-tested or
+build-tested only, and steps 12 to 14 have never run as administrator. The step 7 soak test passed, so
 cheroot replaced waitress (waitress stays one release as `serve --server waitress`). Steps 6 to 8d give HTTPS out of the box on any
 install, before the setup program exists.
 
