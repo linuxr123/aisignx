@@ -65,6 +65,29 @@ bundle is therefore **not** picked up; rebuild instead.
 `app\` is copied with the same excludes as `scripts\install-server.ps1` (no tests, venvs, instance, uploads,
 backups, downloads, logs, plugin cache, `.env`, databases).
 
+## Test it
+
+`Test-Bundle.ps1` fails (exit code 1) on the first problem. It checks SHA256SUMS; imports sqlite3, ssl, PIL,
+cryptography and cheroot with `python.exe -I` (each must load from the bundle); runs ffmpeg and ffprobe; runs the
+**full** server test suite with the bundled `python.exe -I -B`; runs `flask --app wsgi check`; starts
+`python -m aisignx.service_entry` on two free loopback ports against a temp data folder, waits for `/healthz` over
+HTTPS (verified against the CA the server made) and plain HTTP, stops it, and runs `check --all` on the migrated
+database; and checks SHA256SUMS again, so the run cannot have written into the bundle.
+
+The test tools (`server\requirements-dev.txt`) are installed into `dist-server\<bundle>-test\dev-site`, next to
+the bundle, never into it. Because `python314._pth` turns off `site.py`, neither PYTHONPATH nor a
+`sitecustomize.py` would reach the bundled Python. The test folder therefore has a test-only launcher,
+`run_tests.py`, that appends `dev-site` to `sys.path` (after the bundle's folders, so the bundle's libraries win),
+imports `aisignx` from the bundle's `app\` before pytest starts, runs the suite from `server\tests` in the repo,
+and afterwards fails if any `aisignx` module or main library was loaded from outside the bundle. A few tests
+make an app with the default instance folder, which here is the bundle's `app\instance` (in the repo it is
+`server\instance`). Setting `AISIGNX_INSTANCE_DIR` would break the tests of that default, so the script lets that
+folder appear during the suite, removes it afterwards, and then checks SHA256SUMS (the folder must not exist
+before the suite).
+
+Without `AISIGNX_INSTANCE_DIR` the server keeps its data in `app\instance` (and uploads, logs and backups in
+`app\`), inside the program folder. The launchers and the installer must always set it.
+
 ## Portable use
 
 Unzip the portable zip anywhere and run, for example:

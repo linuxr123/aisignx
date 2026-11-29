@@ -44,6 +44,22 @@ Done since the last plan: the device agent and watchdog, signed commands, the Wi
 ### Fixed 2026-11-14
 - Videos whose MP4 index is at the end of the file (e.g. "sample-10s") stalled on Android and Windows. Uploads are now rewritten with the index at the front (lossless), and the existing file was fixed.
 
+## Unreleased: Windows server bundle (installer plan steps 9-11)
+
+Built and tested on the build PC only (full suite, service start with HTTPS); no other Windows PC has run it yet.
+
+### Added
+- **Pinned sources:** `packaging/windows/sources.json` pins Python 3.14.10 (embeddable, amd64), WinSW 2.12.0 and
+  ffmpeg 9.1 (gyan.dev release essentials) plus the ffmpeg source tarball, by URL, size and SHA-256.
+  `tools/windows-build/Get-Sources.ps1` downloads them into an ignored cache, refuses any mismatch and checks the
+  PSF Authenticode signature on python.exe and the Python DLLs.
+- **Server bundle:** `tools/windows-build/Build-ServerBundle.ps1` builds `dist-server/AiSignX-Server-<version>/` and a
+  portable zip: Python with a fixed `python314._pth` (no `import site`), hashed wheels only, the server with the
+  installer's excludes, unchecked-hash bytecode, ffmpeg/ffprobe, WinSW, `components.json`, THIRD-PARTY-NOTICES.txt
+  and SHA256SUMS. See docs/windows-bundle.md.
+- **Bundle test:** `tools/windows-build/Test-Bundle.ps1` runs the full server suite with the bundled `python.exe -I`,
+  `flask check`, a service start with `/healthz` over HTTPS, import checks and SHA256SUMS.
+
 ## Unreleased: HTTPS for every client (Android 3.0.13, Windows app 3.7.0)
 
 Unit-tested, and the certificate checks were run in the real Electron runtime, Python and Windows CryptoAPI on the
