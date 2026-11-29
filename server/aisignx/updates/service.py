@@ -5,8 +5,9 @@ installation id, no organisation name and no counts. It can be switched off in S
 (or with AISIGNX_UPDATE_CHECK=0).
 
 Trust: nothing downloaded is trusted because it came from GitHub. A release file is only
-accepted when its Ed25519 signature verifies against the public key built into this
-program (`update_key.pub`); the private key is held offline by the publisher.
+accepted when its Ed25519 signature verifies against a public key built into this
+program (`update_key.pub`, the current key and at most one next key); the private key is
+held offline by the publisher, encrypted with a passphrase.
 """
 import base64
 import json
@@ -148,27 +149,95 @@ def status() -> dict:
             "available": bool(latest) and is_newer(latest), "url": Setting.get("updates.url") or "",
             "notes": Setting.get("updates.notes") or "", "published": Setting.get("updates.published") or "",
             "checked_at": Setting.get_datetime("updates.checked_at"), "error": Setting.get("updates.error") or "",
-            "assets": assets, "repo": repo(), "key_present": public_key() is not None}
+            "assets": assets, "repo": repo(), "key_present": bool(public_keys())}
 
 
 # --- Signatures -------------------------------------------------------------------------------
+#
+# update_key.pub holds at most two Ed25519 public keys, one base64 line each: the current key and,
+# while a key change is under way, the next one. Lines starting with '#' are comments. A signature
+# by either key is accepted. A file with more than two keys or any line that is not a key is
+# treated as having no key at all (fail closed).
+
+MAX_KEYS = 2
+# Always used with fullmatch: `$` would also accept a trailing newline, `\d` non-ASCII digits.
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_PLAIN_VERSION = re.compile(r"[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}")
+_SAFE_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}")
+
+
+def public_keys(path: Path | None = None) -> list[Ed25519PublicKey]:
+    """The publisher's keys, built into the program. Empty until a key has been added."""
+    try:
+        raw = (path or KEY_FILE).read_bytes()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        log.error("update_key.pub cannot be read (%s); no release will be trusted", exc)
+        return []
+    if raw.startswith(b"\xef\xbb\xbf"):  # saved by an editor that adds a BOM
+        raw = raw[3:]
+    try:
+        lines = raw.decode("ascii").splitlines()
+    except UnicodeDecodeError:
+        log.error("update_key.pub is not plain ASCII; no release will be trusted")
+        return []
+    found = [ln.strip() for ln in lines if ln.strip() and not ln.strip().startswith("#")]
+    if len(found) > MAX_KEYS:
+        log.error("update_key.pub holds %d keys (at most %d); no release will be trusted", len(found), MAX_KEYS)
+        return []
+    try:
+        return [Ed25519PublicKey.from_public_bytes(base64.b64decode(k, validate=True)) for k in found]
+    except ValueError:
+        log.error("update_key.pub has a line that is not an Ed25519 key; no release will be trusted")
+        return []
+
 
 def public_key() -> Ed25519PublicKey | None:
-    """The publisher's key, built into the program. None until one has been generated."""
+    """The current (first) key, or None."""
+    keys = public_keys()
+    return keys[0] if keys else None
+
+
+def verify(data: bytes, signature_b64: str, key=None) -> bool:
+    """True only for a valid signature by one of the built-in keys (or by `key`, a key or a list, for tests)."""
+    keys = public_keys() if key is None else (list(key) if isinstance(key, (list, tuple)) else [key])
     try:
-        raw = base64.b64decode(KEY_FILE.read_text(encoding="ascii").strip(), validate=True)
-        return Ed25519PublicKey.from_public_bytes(raw)
-    except (OSError, ValueError):
+        sig = base64.b64decode(signature_b64.strip(), validate=True)
+    except (ValueError, AttributeError):
+        return False
+    for k in keys:
+        try:
+            k.verify(sig, data)
+            return True
+        except InvalidSignature:
+            continue
+    return False
+
+
+def verify_manifest(data: bytes, signature_b64: str, key=None) -> dict | None:
+    """A signed release.json, checked: {version, file, sha256, size, min_from}, or None.
+
+    It does not check that the version is newer or that this install is at least min_from;
+    the caller decides that with is_newer() and parse_version().
+    """
+    if len(data) > 4096 or not verify(data, signature_b64, key):
         return None
-
-
-def verify(data: bytes, signature_b64: str, key: Ed25519PublicKey | None = None) -> bool:
-    """True only for a valid signature by the built-in key (or `key`, for tests)."""
-    key = key or public_key()
-    if key is None:
-        return False
     try:
-        key.verify(base64.b64decode(signature_b64.strip(), validate=True), data)
-        return True
-    except (InvalidSignature, ValueError):
-        return False
+        info = json.loads(data)
+    except ValueError:
+        return None
+    if not isinstance(info, dict):
+        return None
+    version, min_from, name = info.get("version"), info.get("min_from"), info.get("file")
+    sha, size = info.get("sha256"), info.get("size")
+    if not (isinstance(version, str) and _PLAIN_VERSION.fullmatch(version) and isinstance(min_from, str)
+            and _PLAIN_VERSION.fullmatch(min_from) and isinstance(name, str) and _SAFE_FILE.fullmatch(name)
+            and isinstance(sha, str) and _SHA256.fullmatch(sha) and type(size) is int and size > 0):
+        return None
+    try:
+        if Version(min_from) > Version(version):
+            return None
+    except InvalidVersion:
+        return None
+    return {"version": version, "file": name, "sha256": sha, "size": size, "min_from": min_from}

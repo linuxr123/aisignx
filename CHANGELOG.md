@@ -60,6 +60,24 @@ Built and tested on the build PC only (full suite, service start with HTTPS); no
 - **Bundle test:** `tools/windows-build/Test-Bundle.ps1` runs the full server suite with the bundled `python.exe -I`,
   `flask check`, a service start with `/healthz` over HTTPS, import checks and SHA256SUMS.
 
+## Unreleased: Release key and manifest, Python 3.14 (installer plan steps 4-5)
+
+Unit-tested with throwaway keys. No real release key has been made and no release has been signed.
+
+### Added
+- **Release key with a passphrase:** `python tools/release-sign.py keygen --out <path on a USB stick>` writes the
+  Ed25519 private key encrypted with a passphrase (asked twice, never shown, never on the command line) and never
+  overwrites a file. Its public key is added to `server/aisignx/updates/update_key.pub`.
+- **Current and next key:** `update_key.pub` holds up to two public keys, one per line (`#` comments); the server
+  accepts a signature by either. More than two keys, or a bad line, means no key is trusted.
+- **`release.json` manifest:** `release-sign.py manifest <setup exe> --min-from <version> --key <key>` writes
+  `release.json` (`version`, `file`, `sha256`, `size`, `min_from`) and `release.json.sig`. The server can check one
+  (`updates.service.verify_manifest`); nothing installs from it yet. See docs/updates.md.
+
+### Changed
+- Development and the planned bundled runtime move to **Python 3.14**. Every locked package has a cp314 or abi3
+  Windows wheel. The install scripts also look for Python 3.14.
+
 ## Unreleased: HTTPS for every client (Android 3.0.13, Windows app 3.7.0)
 
 Unit-tested, and the certificate checks were run in the real Electron runtime, Python and Windows CryptoAPI on the

@@ -1,0 +1,5 @@
+# AiSignX release keys (Ed25519 public keys, base64, one per line).
+# At most two keys: the current key and, during a key change, the next one.
+# A release signed by either key is accepted. Lines starting with '#' are ignored.
+# Add a key with: python tools/release-sign.py keygen --out <path on a USB stick>
+# See docs/updates.md.

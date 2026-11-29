@@ -223,7 +223,7 @@ function Find-Python {
 function Find-PythonInner {
     $candidates = @()
     if (Get-Command py.exe -ErrorAction SilentlyContinue) {
-        foreach ($v in '3.13', '3.12', '3.11', '3.10') {
+        foreach ($v in '3.14', '3.13', '3.12', '3.11', '3.10') {
             $p = & py.exe "-$v" -c 'import sys; print(sys.executable)' 2>$null
             if ($LASTEXITCODE -eq 0 -and $p) { $candidates += $p.Trim() }
         }

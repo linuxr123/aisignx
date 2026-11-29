@@ -22,7 +22,7 @@ button downloads the release, verifies the signature, backs up the database and 
 privileged helper (the service account intentionally cannot write to the program folder), so it is being
 designed separately and will only work for servers set up with the installer scripts. The program has the code
 that verifies a release signature, but nothing calls it to install anything, and no signing key has been
-generated yet (`update_key.pub` does not exist), so the server cannot install anything by itself, by design.
+generated yet (`update_key.pub` holds only comments), so the server cannot install anything by itself, by design.
 
 ## Screens: pushing an app update (built)
 
@@ -57,15 +57,60 @@ Limits:
 
 ## Signed releases (for the publisher)
 
-A server never trusts a file just because it came from GitHub. Release files are meant to be signed with an
-Ed25519 key that only the publisher holds; the matching public key is built into the server
-(`server/aisignx/updates/update_key.pub`). This is preparation for the one-click update above.
+A server never trusts a file just because it came from GitHub. Releases are signed with an Ed25519 key that only
+the publisher holds, encrypted with a passphrase and kept offline. The matching public keys are built into the
+server in `server/aisignx/updates/update_key.pub`. This is preparation for the one-click update above.
 
-1. Once: `python tools/release-sign.py keygen`. Keep `release-key.private` offline and backed up; commit the
-   public key file.
-2. For each release: build the zip, then `python tools/release-sign.py sign aisignx-server-<version>.zip`.
-   Upload the zip and the `.sig` to the GitHub release.
-3. Anyone can check: `python tools/release-sign.py verify aisignx-server-<version>.zip`.
+**`update_key.pub`** holds at most **two** public keys, one base64 line each: the **current** key and, while a key
+change is under way, the **next** one. Lines starting with `#` are comments. A signature by either key is
+accepted. A file with more than two keys, or with a line that is not a key, is treated as having no key at all,
+so nothing is trusted.
 
-If the private key is lost or leaked, publish a new server version with a new public key by hand (servers
-cannot trust an automatic key change), and delete the old key.
+### Once: make the key (on your own PC)
+
+Plug in the USB stick that will hold the key (here `E:`), open PowerShell in the repository folder and run:
+
+```
+server\.venv\Scripts\python.exe tools\release-sign.py keygen --out E:\aisignx-release.key
+```
+
+- It asks for a passphrase twice (at least 12 characters; nothing is shown while you type, and the passphrase is
+  never taken from the command line or the environment). The private key is written encrypted with it.
+- It never overwrites a file: if `E:\aisignx-release.key` already exists it stops.
+- It writes the public key next to it (`E:\aisignx-release.key.pub`), prints it, and adds it as a new line to
+  `server/aisignx/updates/update_key.pub` (it stops if that file already holds two keys). Commit that file:
+  `git add server/aisignx/updates/update_key.pub` and commit. Only server versions that contain the key can verify
+  releases signed with it.
+- Copy `E:\aisignx-release.key` to a second place you keep offline (another stick). Without the key **and** the
+  passphrase you cannot sign releases any more. Never commit the key or put it on the server.
+
+To add a public key by hand instead (for example `--no-add`, or a key made on another PC): open
+`update_key.pub`, add the base64 line from the `.pub` file on a line of its own, and commit.
+
+### For each release
+
+1. Build and sign the setup program, for example `AiSignX-Server-Setup-3.1.0.exe`.
+2. Write and sign the manifest:
+
+   ```
+   server\.venv\Scripts\python.exe tools\release-sign.py manifest AiSignX-Server-Setup-3.1.0.exe --min-from 3.0.0 --key E:\aisignx-release.key
+   ```
+
+   This writes `release.json` with `version`, `file`, `sha256`, `size` and `min_from` (the oldest installed
+   version that may update straight to this one), and `release.json.sig`. The version is read from the file name
+   unless you pass `--version`.
+3. Upload the setup program, `release.json` and `release.json.sig` to the GitHub release.
+4. Anyone can check: `server\.venv\Scripts\python.exe tools\release-sign.py verify release.json` (it also checks the setup program's size
+   and SHA-256 when the file is in the same folder). `sign FILE --key ...` signs any other file (`FILE.sig`).
+
+### Changing the key
+
+1. Make the next key with `keygen` on a new stick; it becomes the second line of `update_key.pub`.
+2. Publish a release, still signed with the current key, that contains both keys. Servers that install it trust both.
+3. Later releases are signed with the next key. Once you no longer need servers older than step 2 to update,
+   remove the old line from `update_key.pub` in a release.
+
+If the private key is lost or leaked, a server cannot trust an automatic key change: publish a new server version
+with a new public key, tell people to install it by hand, and remove the old key from `update_key.pub`.
+
+This has been unit-tested with throwaway keys only; no real release has been signed yet.
