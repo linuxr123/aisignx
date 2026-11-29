@@ -53,3 +53,7 @@ release-key.private
 
 # Installer files served on the Downloads page
 server/downloads/
+
+# Windows server bundle: downloaded sources (tools\windows-build\Get-Sources.ps1) and build output
+tools/windows-build/cache/
+dist-server/
