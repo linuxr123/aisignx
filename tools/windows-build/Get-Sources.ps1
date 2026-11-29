@@ -3,9 +3,10 @@
     Download the third-party files for the Windows server bundle into a cache folder, and check them.
 
 .DESCRIPTION
-    Reads packaging\windows\sources.json: the Python embeddable zip, WinSW and its licence, the gyan.dev ffmpeg build
-    and the matching ffmpeg source tarball (kept for the GPL: whoever ships the bundle must be able to hand out the
-    source). Every file is checked against its size and SHA-256; a mismatch stops the script and the file is deleted.
+    Reads packaging\windows\sources.json: the Python embeddable zip, WinSW and its licence, and with -Ffmpeg also the
+    gyan.dev ffmpeg build. ffmpeg is not part of the bundle (the setup program downloads it from its publisher at
+    install time); Test-Bundle.ps1 uses -Ffmpeg to test media handling with the pinned build, outside the bundle.
+    Every file is checked against its size and SHA-256; a mismatch stops the script and the file is deleted.
     A file already in the cache with the right hash is not downloaded again.
 
     It also checks the Authenticode signature of python.exe, pythonw.exe, python3.dll and python314.dll inside the
@@ -16,12 +17,13 @@
     Returns an object with the full path of each checked file (used by Build-ServerBundle.ps1).
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File tools\windows-build\Get-Sources.ps1
+    powershell -ExecutionPolicy Bypass -File tools\windows-build\Get-Sources.ps1 [-Ffmpeg]
 #>
 [CmdletBinding()]
 param(
     [string]$CacheDir = '',      # default: tools\windows-build\cache
-    [string]$SourcesFile = ''    # default: packaging\windows\sources.json
+    [string]$SourcesFile = '',   # default: packaging\windows\sources.json
+    [switch]$Ffmpeg              # also fetch the pinned ffmpeg zip (for Test-Bundle.ps1; never bundled)
 )
 # ($PSScriptRoot is empty in parameter defaults on Windows PowerShell 5.1, so the defaults are set here.)
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -90,10 +92,10 @@ $result = [ordered]@{
     PythonZip     = Get-CheckedFile $py.url $py.file $py.sha256 $py.size
     WinSW         = Get-CheckedFile $ws.url $ws.file $ws.sha256 $ws.size
     WinSWLicense  = Get-CheckedFile $ws.license_url $ws.license_file $ws.license_sha256
-    FfmpegZip     = Get-CheckedFile $ff.url $ff.file $ff.sha256 $ff.size
-    FfmpegSource  = Get-CheckedFile $ff.source_url $ff.source_file $ff.source_sha256 $ff.source_size
+    FfmpegZip     = $null
     Sources       = $sources
 }
+if ($Ffmpeg) { $result.FfmpegZip = Get-CheckedFile $ff.url $ff.file $ff.sha256 $ff.size }
 Test-PythonSignatures $result.PythonZip $py
 Write-Host "All sources match sources.json."
 [pscustomobject]$result

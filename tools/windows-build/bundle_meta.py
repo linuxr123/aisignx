@@ -1,14 +1,20 @@
-"""Write components.json, THIRD-PARTY-NOTICES.txt and SHA256SUMS for a Windows server bundle.
+"""Write components.json, ffmpeg-source.json, THIRD-PARTY-NOTICES.txt and SHA256SUMS for a Windows server bundle.
 
 Run by Build-ServerBundle.ps1 with the bundle's own Python, in isolated mode:
     python\\python.exe -I tools\\windows-build\\bundle_meta.py --root <bundle> --info <info.json>
 
-info.json (written by the build script) holds the AiSignX version, the paths of sources.json and of
-the pip report (pip install --report: the wheel and its SHA-256 for every package), and the pip used.
-Only the standard library is used. SHA256SUMS is written last and lists every other file in the bundle.
+info.json (written by the build script) holds the AiSignX version, the git commit and whether the tree was
+dirty, the paths of sources.json and of the pip report (pip install --report: the wheel and its SHA-256 for
+every package), and the pip used. Only the standard library is used. SHA256SUMS is written last and lists
+every other file in the bundle.
+
+ffmpeg is not in the bundle. ffmpeg-source.json carries its pin (URL, size, SHA-256, which files to unpack)
+for the setup program, which downloads it from its publisher at install time into tools\\ffmpeg.
 
     python\\python.exe -I tools\\windows-build\\bundle_meta.py --verify <bundle>
-checks SHA256SUMS instead: every listed file must match and no file may be missing or unlisted.
+checks SHA256SUMS instead: every listed file must match and no file may be missing or unlisted. The files
+the setup program adds (INSTALL_TIME: tools\\ and aisignx-env-file.txt) are not part of the bundle: the build
+refuses to run when they exist, and the check skips them.
 """
 from __future__ import annotations
 
@@ -23,6 +29,9 @@ from pathlib import Path
 
 LICENSE_NAME = re.compile(r"^(LICEN[CS]E|COPYING|NOTICE|AUTHORS)", re.I)
 SUMS = "SHA256SUMS"
+FFMPEG_SOURCE = "ffmpeg-source.json"
+# Added by the setup program after the build, so never listed in SHA256SUMS (and never present at build time).
+INSTALL_TIME = ("tools/", "aisignx-env-file.txt")
 RULE = "=" * 78
 
 
@@ -85,32 +94,30 @@ def read_text(path: Path) -> str:
 def write_notices(root: Path, info: dict, pkgs: list[dict]) -> None:
     src = info["sources"]
     py, ws, ff = src["python"], src["winsw"], src["ffmpeg"]
+    commit = info["commit"][:12] + (" (dev build: uncommitted changes)" if info["dirty"] else "")
     parts = [
         f"AiSignX Server {info['version']}: third-party components\n",
         "AiSignX itself is licensed under the GNU Affero General Public License v3.0 (AGPL-3.0);\n"
-        "its source is at https://github.com/linuxr123/aisignx.\n",
+        f"its source is at https://github.com/linuxr123/aisignx (this bundle: commit {commit}).\n",
         "This bundle contains the programs below. Each keeps its own licence; the full texts follow.\n",
         f"  Python {py['version']} (embeddable)".ljust(46) + "python\\               PSF-2.0 (and the others in its LICENSE.txt)",
         f"  WinSW {ws['version']}".ljust(46) + f"winsw\\                {ws['license']}",
-        f"  FFmpeg {ff['version']} ({ff['build']})".ljust(46) + f"ffmpeg\\               {ff['license']}",
     ]
     for p in pkgs:
         parts.append(f"  {p['name']} {p['version']}".ljust(46) + f"python\\site-packages  {p['license']}")
     parts += [
         "",
         RULE,
-        "FFmpeg: corresponding source (GNU GPL)",
+        "FFmpeg (not included)",
         RULE,
-        f"ffmpeg.exe and ffprobe.exe are the {ff['build']} build of FFmpeg {ff['version']},",
-        f"downloaded from {ff['url']}",
-        f"(SHA-256 {ff['sha256']}).",
-        "They are licensed under the GNU General Public License version 3 or later (ffmpeg\\LICENSE).",
-        "The FFmpeg source code for this version is at",
-        f"  {ff['source_url']}",
-        f"  SHA-256 {ff['source_sha256']}",
-        f"and the build scripts and the list of the libraries built in are at {ff['build_scripts_url']}",
-        "(see also ffmpeg\\README.txt). On request, the distributor of this bundle provides a copy of",
-        "that source for at least three years from the date of distribution.",
+        "FFmpeg is not part of this bundle. The AiSignX setup program downloads it at install time from its",
+        f"publisher, gyan.dev ({ff['build']} build of FFmpeg {ff['version']}):",
+        f"  {ff['url']}",
+        f"  SHA-256 {ff['sha256']}, {ff['size']} bytes (see {FFMPEG_SOURCE}),",
+        "and unpacks ffmpeg.exe and ffprobe.exe with the build's LICENSE and README.txt into tools\\ffmpeg.",
+        f"FFmpeg comes to you from gyan.dev under its own licence ({ff['license']}, see tools\\ffmpeg\\LICENSE",
+        f"after the download); its source is at {ff['source_url']} and the build scripts at",
+        f"{ff['build_scripts_url']}. AiSignX runs ffmpeg.exe and ffprobe.exe as separate programs.",
         "",
     ]
 
@@ -122,7 +129,6 @@ def write_notices(root: Path, info: dict, pkgs: list[dict]) -> None:
 
     section(f"Python {py['version']}", [root / "python" / "LICENSE.txt"])
     section(f"WinSW {ws['version']}", [root / "winsw" / "LICENSE.txt"])
-    section(f"FFmpeg {ff['version']}", [root / "ffmpeg" / "LICENSE"])
     for p in pkgs:
         files = licence_files(p["_dist"])
         if not files:
@@ -138,18 +144,43 @@ def write_components(root: Path, info: dict, pkgs: list[dict]) -> None:
     data = {
         "aisignx": info["version"],
         "built_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "git_commit": info["commit"],
+        "dirty": bool(info["dirty"]),
+        "dev_build": bool(info["dirty"]),
         "python": keep(src["python"], ("version", "url", "sha256", "authenticode_subject")),
         "winsw": keep(src["winsw"], ("version", "url", "sha256", "license")),
-        "ffmpeg": keep(src["ffmpeg"], ("version", "build", "url", "sha256", "license", "source_url", "source_sha256")),
+        "ffmpeg": {**keep(src["ffmpeg"], ("version", "build", "url", "sha256", "size", "license")), "bundled": False,
+                   "pin": FFMPEG_SOURCE},
         "pip": info["pip"],
         "packages": [{k: v for k, v in p.items() if not k.startswith("_")} for p in pkgs],
     }
     (root / "components.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
 
+def write_ffmpeg_source(root: Path, info: dict) -> None:
+    """The ffmpeg pin for the setup program: download url, check size and sha256, unpack extract into install_dir."""
+    ff = info["sources"]["ffmpeg"]
+    if not re.fullmatch(r"[0-9a-f]{64}", ff["sha256"]) or not ff["url"].startswith("https://") or int(ff["size"]) <= 0:
+        raise SystemExit("bad ffmpeg pin in sources.json")
+    data = {
+        "_comment": "Not bundled: the setup program downloads this file from its publisher at install time, refuses "
+                    "it unless size and sha256 match, and unpacks the 'extract' members (paths below the zip's "
+                    "single top folder) into install_dir, relative to the bundle folder.",
+        "name": "FFmpeg", "version": ff["version"], "build": ff["build"], "license": ff["license"],
+        "url": ff["url"], "file": ff["file"], "size": int(ff["size"]), "sha256": ff["sha256"],
+        "extract": ff["extract"], "install_dir": ff["install_dir"],
+        "homepage": ff.get("homepage", ""), "source_url": ff.get("source_url", ""),
+    }
+    (root / FFMPEG_SOURCE).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def _install_time(rel: str) -> bool:
+    return any(rel == p or (p.endswith("/") and rel.startswith(p)) for p in INSTALL_TIME)
+
+
 def listed_files(root: Path) -> list[Path]:
-    return sorted((p for p in root.rglob("*") if p.is_file() and p.relative_to(root).as_posix() != SUMS),
-                  key=lambda p: p.relative_to(root).as_posix())
+    rels = ((p, p.relative_to(root).as_posix()) for p in root.rglob("*") if p.is_file())
+    return [p for p, rel in sorted(rels, key=lambda x: x[1]) if rel != SUMS and not _install_time(rel)]
 
 
 def write_sums(root: Path) -> None:
@@ -184,14 +215,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.verify:
         return verify_sums(args.verify.resolve())
     root = args.root.resolve()
+    early = [p.name for p in root.iterdir() if _install_time(p.name + ("/" if p.is_dir() else ""))]
+    if early:
+        raise SystemExit(f"files that only the setup program may add are in the bundle: {early}")
     info = json.loads(args.info.read_text(encoding="utf-8-sig"))
     info["sources"] = json.loads(Path(info["sources_file"]).read_text(encoding="utf-8-sig"))
     report = json.loads(Path(info["pip_report_file"]).read_text(encoding="utf-8"))
     pkgs = packages(root / "python" / "site-packages", report)
     write_components(root, info, pkgs)
+    write_ffmpeg_source(root, info)
     write_notices(root, info, pkgs)
     write_sums(root)
-    print(f"components.json, THIRD-PARTY-NOTICES.txt, {SUMS}: {len(pkgs)} packages")
+    print(f"components.json, {FFMPEG_SOURCE}, THIRD-PARTY-NOTICES.txt, {SUMS}: {len(pkgs)} packages")
     return 0
 
 
