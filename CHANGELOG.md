@@ -44,6 +44,31 @@ Done since the last plan: the device agent and watchdog, signed commands, the Wi
 ### Fixed 2026-11-14
 - Videos whose MP4 index is at the end of the file (e.g. "sample-10s") stalled on Android and Windows. Uploads are now rewritten with the index at the front (lossless), and the existing file was fixed.
 
+## Unreleased: Windows server bundle review fixes
+
+Built and tested on the build PC only (Test-Bundle.ps1 end to end). The setup program that downloads ffmpeg does not
+exist yet, so the install-time download is untested.
+
+### Security
+- **Launchers ignore the current folder.** `AiSignX-Flask.cmd` ran `flask --app wsgi` from the caller's folder, so a
+  `wsgi.py` planted there would run, and Flask's CLI read `.env` and `.flaskenv` from that folder and its parents.
+  Both launchers now set `FLASK_SKIP_DOTENV=1`, and the Flask launcher passes the absolute `app\wsgi.py`. The
+  launchers no longer set the data folder when the setup program names a settings file (`AISIGNX_ENV_FILE` or
+  `aisignx-env-file.txt`); only portable use falls back to `data\` beside them.
+- **Bundle test:** a new step runs both launchers from a decoy folder (a `wsgi.py`, an `aisignx` package, `.env`,
+  `.flaskenv`) and fails if any of them is used. A control run proves the decoy works.
+
+### Changed
+- **ffmpeg is no longer bundled** (GPL). The setup program will download the pinned gyan.dev zip at install time,
+  check its size and SHA-256, and unpack it to `<install>\tools\ffmpeg`. The bundle holds the pin in
+  `ffmpeg-source.json`. THIRD-PARTY-NOTICES.txt now says where ffmpeg comes from instead of a GPL source offer, and
+  the ffmpeg source tarball is no longer downloaded. The portable zip is now 46 MB.
+- **The bundle is built from git:** `app\` is `git archive HEAD server`. The build stops on uncommitted changes
+  in `server`, `packaging` or `tools/windows-build` unless `-AllowDirty` is passed. `components.json` records the
+  commit, and a dirty build is marked `dev_build`.
+- **Bundle test:** the suite runs with a real ffmpeg (the pinned zip, outside the bundle, first on PATH) and `-rs`.
+  It fails if an ffmpeg test is skipped or if the skipped tests differ from an explained allowlist.
+
 ## Unreleased: Windows server bundle (installer plan steps 9-11)
 
 Built and tested on the build PC only (full suite, service start with HTTPS); no other Windows PC has run it yet.

@@ -26,9 +26,16 @@ the one-click server update. Nothing here has been run on a real PC yet. Docker 
   `--require-hashes`. Nothing is downloaded from PyPI during install. Test tools live in `requirements-dev.txt`. A pip-audit
   finding stops the build unless it is listed in an ignore file with a reason.
 - **Other parts:** pinned by URL and SHA-256 in `packaging/windows/sources.json`: the embeddable zip, WinSW 2.12 (the service
-  wrapper) and the gyan.dev ffmpeg "essentials" GPL build (libx264 is needed for TV-friendly copies; the matching ffmpeg source
-  is attached to each release). WinSW, ffmpeg and ffprobe are re-signed. No browser is bundled: web page screenshots use the
-  system Edge.
+  wrapper) and the gyan.dev ffmpeg "essentials" GPL build (libx264 is needed for TV-friendly copies). WinSW is re-signed. No
+  browser is bundled: web page screenshots use the system Edge.
+- **ffmpeg is fetched at install time, not bundled (decided 2026-11-29).** AiSignX does not redistribute the GPL binaries. The
+  setup program reads `ffmpeg-source.json` from the bundle (URL, size, SHA-256, the members to unpack), downloads the gyan.dev
+  zip from its official URL, refuses it on any mismatch, and unpacks `ffmpeg.exe`, `ffprobe.exe`, `LICENSE` and `README.txt` to
+  `<install>\tools\ffmpeg`. The user gets ffmpeg from its publisher under its own licence; THIRD-PARTY-NOTICES.txt says so. A
+  failed download must not fail the install: the server runs without ffmpeg (no video durations, thumbnails or TV-friendly
+  copies) and System shows it; the finish page should offer a retry. ffmpeg and ffprobe are not re-signed (they are not ours).
+- **Built from git:** the bundle's `app\` is `git archive HEAD server`; a build with uncommitted changes is refused, or with
+  `-AllowDirty` marked as a dev build in `components.json` (which records the commit). See `docs/windows-bundle.md`.
 - **Installer:** Inno Setup 6, fixed AppId, signed installer and uninstaller. Files go to
   `C:\Program Files\AiSignX\Server\versions\<version>` behind a `current` junction (never into the parent `AiSignX` folder,
   which also holds the Windows agent). Silent switches: `/VERYSILENT /HTTPSPORT= /HTTPPORT= /LANHTTP= /PURGE`.
@@ -157,6 +164,7 @@ install, before the setup program exists.
 - Screens pin the server certificate; a reinstall or conversion that makes a new one disconnects every screen. Reuse `tls\`,
   and recommend a fixed IP or a DHCP reservation.
 - Headless Edge under the virtual account, the service-bound firewall rule and Secure cookies on `http://localhost` are untested.
-- Antivirus may flag WinSW or ffmpeg. The installer grows by about 40 MB for ffmpeg (to be measured).
+- Antivirus may flag WinSW or ffmpeg. The installer itself carries no ffmpeg, but installing needs internet access for the
+  ffmpeg download (about 120 MB); an offline PC gets a server without ffmpeg until it is added by hand.
 - Postgres installs cannot be rolled back automatically (the copy covers SQLite only).
 - Losing the release private key strands one-click updates until a manual reinstall; keep the offline copies.
