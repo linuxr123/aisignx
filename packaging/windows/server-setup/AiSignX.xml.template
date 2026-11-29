@@ -1,0 +1,41 @@
+<!--
+  WinSW 2.12 service definition for the AiSignX server. The setup program fills in the @...@ values (XML-escaped)
+  and writes the result as <install>\service\AiSignX.xml, beside the wrapper <install>\service\AiSignX.exe.
+  Paths go through <install>\current, a junction to versions\<version>, so an upgrade only switches the junction.
+  python.exe -I: isolated mode (no PYTHON* variables, no user site, the current folder is not on sys.path).
+  service_entry migrates the database, makes the CA and certificate, prints the one-time setup link (into
+  AiSignX.out.log here) and serves, all under the service's own account. See docs/server-setup.md.
+-->
+<service>
+  <id>AiSignX</id>
+  <name>AiSignX</name>
+  <description>AiSignX digital signage server (HTTPS port @HTTPS_PORT@, restricted HTTP port @HTTP_PORT@).</description>
+  <executable>@INSTALL_DIR@\current\python\python.exe</executable>
+  <arguments>-I -m aisignx.service_entry</arguments>
+  <workingdirectory>@DATA_DIR@</workingdirectory>
+  <startmode>Automatic</startmode>
+  <delayedAutoStart>true</delayedAutoStart>
+  <!-- The virtual account NT SERVICE\AiSignX: its own SID, no password. Virtual accounts may log on as a service
+       already, so WinSW must not try to grant that right. -->
+  <serviceaccount>
+    <domain>NT SERVICE</domain>
+    <user>AiSignX</user>
+    <allowservicelogon>false</allowservicelogon>
+  </serviceaccount>
+  <onfailure action="restart" delay="10 sec"/>
+  <onfailure action="restart" delay="30 sec"/>
+  <onfailure action="restart" delay="60 sec"/>
+  <resetfailure>1 hour</resetfailure>
+  <stoptimeout>30 sec</stoptimeout>
+  <stopparentprocessfirst>false</stopparentprocessfirst>
+  <logpath>@DATA_DIR@\logs\service</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>5</keepFiles>
+  </log>
+  <!-- The settings file (read-only to the service). AISIGNX_INSTANCE_DIR is fixed here as well, so the data stays
+       in the data folder even if that file loses the line (process variables win over the file). -->
+  <env name="AISIGNX_ENV_FILE" value="@DATA_DIR@\config\aisignx.env"/>
+  <env name="AISIGNX_INSTANCE_DIR" value="@DATA_DIR@\instance"/>
+  <env name="FLASK_SKIP_DOTENV" value="1"/>
+@FFMPEG_ENV@</service>
