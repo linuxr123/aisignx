@@ -58,6 +58,7 @@ class Agent(
     @Volatile private var settings: AgentSettings = store.settings
     private var executor: ScheduledExecutorService? = null
     private var lastKeyCheck = 0L
+    private val caSync = CaSync(context)
 
     // Watchdog state, main thread only (monotonic clock).
     private var resumed = false
@@ -98,6 +99,7 @@ class Agent(
 
     /** Worker thread: the manifest's switches. */
     fun onManifest(json: String) {
+        caSync.onManifest(json)
         displayIdOf(json)?.let { store.displayId = it }
         val s = AgentSettings.parse(json) ?: return
         if (s != settings) {
@@ -180,6 +182,7 @@ class Agent(
     // ---- command poll (agent thread) ------------------------------------------------
 
     private fun pollSafely() {
+        caSync.tick() // the server's CA (step 8c): independent of the agent switches
         try {
             if (settings.polls) poll()
         } catch (e: Exception) {
@@ -467,7 +470,7 @@ class Agent(
     }
 
     /** The app's pinned client (certificate checks unchanged), but never following a redirect with the token. */
-    private fun http(): OkHttpClient = Http.client(app.config.certPin).newBuilder()
+    private fun http(): OkHttpClient = Http.client(app.config.trust()).newBuilder()
         .followRedirects(false).writeTimeout(30, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
 
     companion object {

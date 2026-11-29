@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import com.aisignx.player.shell.Brightness
 import com.aisignx.player.shell.DisplaySettings
 import com.aisignx.player.shell.UnlockHash
+import com.aisignx.player.net.Tls
 import java.security.SecureRandom
 
 /**
@@ -24,10 +25,56 @@ class Config(ctx: Context) {
         get() = prefs.getString(KEY_SERVER, null)?.takeIf { it.isNotEmpty() }
         set(value) = prefs.edit().putString(KEY_SERVER, value).apply()
 
-    /** SHA-256 hex (lowercase, no separators) of the pinned leaf certificate, or null. */
+    /**
+     * SHA-256 hex (lowercase, no separators) of the pinned leaf certificate, or null. Older installs only:
+     * new set-ups pin the server's CA instead, and a leaf pin is dropped once CA pinning works (CaSync).
+     */
     var certPin: String?
         get() = prefs.getString(KEY_PIN, null)?.takeIf { PIN_RE.matches(it) }
         set(value) = prefs.edit().putString(KEY_PIN, value).apply()
+
+    /** SHA-256 (64 lowercase hex) of the server's own CA certificate, or null (CA pinning, see Tls). */
+    val caSha256: String?
+        get() = Tls.normalizeSha256(prefs.getString(KEY_CA_SHA, null))
+
+    /** The server's CA certificate (PEM), kept only together with a matching [caSha256]. */
+    val caPem: String?
+        get() = prefs.getString(KEY_CA_PEM, null)?.takeIf { caSha256 != null }
+
+    @Volatile private var trustCache: Pair<String, Tls.Trust>? = null
+
+    /** What the app trusts for its server (besides the platform): the server's CA and/or an older leaf pin. */
+    fun trust(): Tls.Trust {
+        val pin = certPin
+        val sha = caSha256
+        val pem = caPem
+        val key = "${pin.orEmpty()}|${sha.orEmpty()}|${pem?.hashCode() ?: 0}"
+        trustCache?.let { (k, t) -> if (k == key) return t }
+        val t = Tls.Trust(pin, Tls.parseCa(pem, sha))
+        trustCache = key to t
+        return t
+    }
+
+    /** Learned the server's CA ([pem] must match [sha256]; checked again on every read). */
+    @SuppressLint("ApplySharedPref") // the next connection must use it
+    fun saveCa(sha256: String, pem: String) {
+        prefs.edit().putString(KEY_CA_SHA, sha256).putString(KEY_CA_PEM, pem).commit()
+    }
+
+    /** CA pinning works: the single leaf certificate is no longer trusted on its own. */
+    @SuppressLint("ApplySharedPref")
+    fun dropLeafPin() {
+        prefs.edit().remove(KEY_PIN).commit()
+    }
+
+    /**
+     * The QR set-up asked for the server's CA in the device's certificate store ("ca_device_wide": true), so other
+     * apps and the browser trust it too (DeviceCa, Device Owner only). Off: the app trusts the CA only for itself.
+     */
+    var caDeviceWide: Boolean
+        get() = prefs.getBoolean(KEY_CA_DEVICE, false)
+        @SuppressLint("ApplySharedPref") // read right after by the claim
+        set(value) { prefs.edit().putBoolean(KEY_CA_DEVICE, value).commit() }
 
     var homeMode: Boolean
         get() = prefs.getBoolean(KEY_HOME, false)
@@ -103,19 +150,27 @@ class Config(ctx: Context) {
         prefs.edit().putInt(KEY_UNLOCK_FAILURES, failures).putLong(KEY_UNLOCK_LOCKED_UNTIL, lockedUntil).commit()
     }
 
-    /** Store a new server (and its pin, if the user trusted one). Commits synchronously. */
+    /**
+     * Store a new server, its leaf pin and/or its CA (if the user or a link trusted one). Commits synchronously.
+     * Another server's CA is never kept.
+     */
     @SuppressLint("ApplySharedPref") // the player starts right after and must see it
-    fun saveServer(url: String, pin: String?) {
+    fun saveServer(url: String, pin: String?, ca: Pair<String, String>? = null) {
         val e = prefs.edit()
         // Another server's settings (and its unlock PIN) do not apply to this one.
-        if (prefs.getString(KEY_SERVER, null) != url) removeDisplaySettings(e)
+        val other = prefs.getString(KEY_SERVER, null) != url
+        if (other) removeDisplaySettings(e)
+        if (ca != null) e.putString(KEY_CA_SHA, ca.first).putString(KEY_CA_PEM, ca.second)
+        else if (other) e.remove(KEY_CA_SHA).remove(KEY_CA_PEM)
+        if (other) e.remove(KEY_CA_DEVICE) // a choice made for another server's CA
         e.putString(KEY_SERVER, url).putString(KEY_PIN, pin).commit()
     }
 
-    /** Forget the server, its pin and the display settings. The client ID and home mode stay. */
+    /** Forget the server, its pin, its CA and the display settings. The client ID and home mode stay. */
     @SuppressLint("ApplySharedPref")
     fun forgetServer() {
-        removeDisplaySettings(prefs.edit().remove(KEY_SERVER).remove(KEY_PIN)).commit()
+        removeDisplaySettings(prefs.edit().remove(KEY_SERVER).remove(KEY_PIN).remove(KEY_CA_SHA).remove(KEY_CA_PEM)
+            .remove(KEY_CA_DEVICE)).commit()
     }
 
     private fun removeDisplaySettings(e: SharedPreferences.Editor): SharedPreferences.Editor =
@@ -126,6 +181,9 @@ class Config(ctx: Context) {
         const val PREFS = "player_v3"
         private const val KEY_SERVER = "server_url"
         private const val KEY_PIN = "cert_pin"
+        private const val KEY_CA_SHA = "ca_sha256"
+        private const val KEY_CA_PEM = "ca_pem"
+        private const val KEY_CA_DEVICE = "ca_device_wide"
         private const val KEY_CLIENT_ID = "client_id"
         private const val KEY_HOME = "home_mode"
         private const val KEY_V2_CLEANED = "v2_cleaned"

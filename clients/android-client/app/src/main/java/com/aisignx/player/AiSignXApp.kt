@@ -8,8 +8,10 @@ import com.aisignx.player.cache.MediaCache
 import com.aisignx.player.cache.MediaDownloader
 import com.aisignx.player.cache.PageCache
 import com.aisignx.player.net.Http
+import com.aisignx.player.net.Tls
 import com.aisignx.player.shell.AgentRestart
 import com.aisignx.player.shell.AgentStore
+import com.aisignx.player.shell.DeviceCa
 import java.io.File
 
 class AiSignXApp : Application() {
@@ -17,10 +19,10 @@ class AiSignXApp : Application() {
     lateinit var config: Config
         private set
 
-    /** Caches and downloader for the configured server; rebuilt when it or its pin changes. */
+    /** Caches and downloader for the configured server; rebuilt when it or its trust (CA, pin) changes. */
     class Services(
         val origin: String,
-        val pin: String?,
+        val trust: Tls.Trust,
         val pageCache: PageCache,
         val mediaCache: MediaCache,
         val downloader: MediaDownloader,
@@ -47,14 +49,14 @@ class AiSignXApp : Application() {
     @Synchronized
     fun services(): Services? {
         val origin = config.serverUrl ?: return null
-        val pin = config.certPin
-        services?.let { if (it.origin == origin && it.pin == pin) return it }
+        val trust = config.trust()
+        services?.let { if (it.origin == origin && it.trust == trust) return it }
         services?.downloader?.shutdown()
-        val client = Http.client(pin)
+        val client = Http.client(trust)
         val media = MediaCache(mediaDir(this))
         val downloader = MediaDownloader(media, origin, client, Http::cookieFor)
         media.onMissing = { path, video -> downloader.enqueue(path, video) }
-        val s = Services(origin, pin, PageCache(pageDir(this), origin, client), media, downloader)
+        val s = Services(origin, trust, PageCache(pageDir(this), origin, client), media, downloader)
         services = s
         return s
     }
@@ -68,6 +70,7 @@ class AiSignXApp : Application() {
     fun clearServerData() {
         services?.downloader?.shutdown()
         services = null
+        DeviceCa.remove(this, config.caPem) // Device Owner: the old server's CA leaves the device store too
         try {
             CookieManager.getInstance().removeAllCookies(null)
             CookieManager.getInstance().flush()

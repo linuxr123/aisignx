@@ -16,26 +16,28 @@ object Http {
 
     @Volatile private var cached: Pair<String, OkHttpClient>? = null
 
-    /** One client per pin; connect 5 s, read 15 s; the pinning trust manager when pinned. */
-    fun client(pin: String?): OkHttpClient {
-        val key = pin.orEmpty()
-        cached?.let { (k, c) -> if (k == key) return c }
-        val c = build(pin)
-        cached = key to c
+    /** One client per trust (server CA and/or leaf pin); connect 5 s, read 15 s. */
+    fun client(trust: Tls.Trust): OkHttpClient {
+        cached?.let { (k, c) -> if (k == trust.key) return c }
+        val c = build(trust)
+        cached = trust.key to c
         return c
     }
 
-    fun build(pin: String?): OkHttpClient {
+    fun build(pin: String?): OkHttpClient = build(Tls.Trust.leaf(pin))
+
+    fun build(trust: Tls.Trust): OkHttpClient {
         val b = OkHttpClient.Builder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(false)
             .retryOnConnectionFailure(true)
-        if (pin != null) {
-            val tm = Tls.PinningTrustManager(pin)
+        if (!trust.isEmpty) {
+            val tm = Tls.PinningTrustManager(trust)
             b.sslSocketFactory(Tls.sslContext(tm).socketFactory, tm)
-            b.hostnameVerifier(Tls.hostnameVerifier(pin))
+            // The hostname check is skipped only for the pinned leaf; CA-issued certificates must name the host.
+            b.hostnameVerifier(Tls.hostnameVerifier(trust.leafPin))
         }
         return b.build()
     }

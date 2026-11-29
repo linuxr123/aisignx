@@ -171,4 +171,46 @@ class ProvisionRulesTest {
         assertFalse(ProvisionRules.canPairFromLink(false, false, ProvisionRules.parseExtras("ftp://192.168.1.19", goodSecret)))
         assertFalse(ProvisionRules.canPairFromLink(false, false, ProvisionRules.parseExtras("http://192.168.1.19:5000", "has a space")))
     }
+
+    @Test fun caFingerprintFromTheQrCodeOrLink() {
+        val sha = "ab".repeat(32)
+        assertEquals(sha, ProvisionRules.parseExtras("https://s.lan:8443", "secret1", null, sha)!!.caSha256)
+        assertEquals(sha, ProvisionRules.parseExtras("https://s.lan:8443", "secret1", null, sha.uppercase())!!.caSha256)
+        // A bad or missing fingerprint does not stop the set-up; it is just not used.
+        assertNull(ProvisionRules.parseExtras("https://s.lan:8443", "secret1", null, "abc")!!.caSha256)
+        assertNull(ProvisionRules.parseExtras("https://s.lan:8443", "secret1")!!.caSha256)
+        // Plain http has no certificate to check.
+        assertNull(ProvisionRules.parseExtras("http://s.lan:5000", "secret1", null, sha)!!.caSha256)
+        val link = ProvisionRules.parsePairLink("aisignx://pair?server=https%3A%2F%2Fs.lan%3A8443&secret=x1&ca=$sha&ca=${"cd".repeat(32)}")!!
+        assertEquals(sha, link.ca) // the first one wins
+        assertNull(ProvisionRules.parsePairLink("aisignx://pair?server=https%3A%2F%2Fs.lan")!!.ca)
+        assertTrue(ProvisionRules.parseExtras("https://s.lan", "secret1", null, sha).toString().contains("ca=abababab"))
+    }
+
+    @Test fun deviceWideCaOnlyWhenTheQrCodeAsksForIt() {
+        val sha = "ab".repeat(32)
+        // Off by default: no extra, or anything but true.
+        assertFalse(ProvisionRules.parseExtras("https://s.lan:8443", "secret1", null, sha)!!.caDeviceWide)
+        for (v in listOf(null, false, "false", "", "yes", "1", 1, "truex")) {
+            assertFalse(v.toString(), ProvisionRules.parseExtras("https://s.lan:8443", "secret1", null, sha, v)!!.caDeviceWide)
+        }
+        // A JSON true, or the same as text.
+        for (v in listOf(true, "true", "TRUE", " true ")) {
+            assertTrue(v.toString(), ProvisionRules.parseExtras("https://s.lan:8443", "secret1", null, sha, v)!!.caDeviceWide)
+        }
+        // Never without a usable CA fingerprint, and never for plain http.
+        assertFalse(ProvisionRules.parseExtras("https://s.lan:8443", "secret1", null, null, true)!!.caDeviceWide)
+        assertFalse(ProvisionRules.parseExtras("https://s.lan:8443", "secret1", null, "abc", true)!!.caDeviceWide)
+        assertFalse(ProvisionRules.parseExtras("http://s.lan:5000", "secret1", null, sha, true)!!.caDeviceWide)
+        assertTrue(ProvisionRules.parseExtras("https://s.lan", "secret1", null, sha, true).toString().contains("deviceWide=true"))
+    }
+
+    @Test fun theCaIsFetchedBeforeTheClaimOnlyWhenNeeded() {
+        val sha = "ab".repeat(32)
+        assertTrue(ProvisionRules.needsCa("https://s.lan", sha, null))
+        assertFalse(ProvisionRules.needsCa("https://s.lan", sha, sha))
+        assertTrue(ProvisionRules.needsCa("https://s.lan", sha, "cd".repeat(32)))
+        assertFalse(ProvisionRules.needsCa("https://s.lan", null, null))
+        assertFalse(ProvisionRules.needsCa("http://s.lan:5000", sha, null))
+    }
 }

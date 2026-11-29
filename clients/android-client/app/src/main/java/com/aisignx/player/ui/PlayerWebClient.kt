@@ -31,7 +31,9 @@ import com.aisignx.player.net.Tls
  *   offline page, with a /healthz probe every 10 s that reloads the player once the server answers.
  * - Liveness: a finished load only counts once player.js has set body[data-state];
  *   an error page or a page whose scripts never ran is handled like a failed load.
- * - TLS: proceed() only for the configured host when the leaf matches the pin.
+ * - TLS: proceed() only for the configured host, when the leaf was issued by the server's CA (and names the
+ *   host) or matches the older leaf pin. The trust is read fresh each time, so a CA learned after this page
+ *   started (CaSync) counts at once.
  */
 class PlayerWebClient(
     private val services: AiSignXApp.Services,
@@ -51,6 +53,10 @@ class PlayerWebClient(
 
     private val main = Handler(Looper.getMainLooper())
     private var webView: WebView? = null
+    private var app: AiSignXApp? = null
+
+    /** What the app trusts now (it may have learned the server's CA since [services] was made). */
+    private fun trust(): Tls.Trust = app?.config?.trust() ?: services.trust
     private var failures = 0
     private var loadFailed = false
     private var playerLoaded = false
@@ -59,6 +65,7 @@ class PlayerWebClient(
 
     fun start(view: WebView) {
         webView = view
+        app = AiSignXApp.from(view.context)
         loadPlayer()
     }
 
@@ -160,7 +167,7 @@ class PlayerWebClient(
         main.postDelayed({
             if (disposed) return@postDelayed
             Thread({
-                val result = Http.health(Http.client(services.pin), origin)
+                val result = Http.health(Http.client(trust()), origin)
                 main.post {
                     if (disposed) return@post
                     when (result) {
@@ -176,17 +183,17 @@ class PlayerWebClient(
     // ---- TLS ------------------------------------------------------------------------
 
     override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
-        val pin = services.pin
+        val trust = trust()
         // Same normalization as [host]: hostOf() strips IPv6 brackets, android.net.Uri.getHost() keeps them.
         val errHost = ServerUrl.hostOf(error.url ?: "").ifEmpty { null }
         val der = leafDer(error.certificate)
-        val ok = pin != null && der != null && errHost == host && Tls.fingerprint(der) == pin
+        val ok = der != null && errHost == host && Tls.acceptsLeaf(der, host, trust)
         if (ok) {
             handler.proceed()
             return
         }
         handler.cancel()
-        FileLog.w(TAG, "TLS error ${error.primaryError} for $errHost; certificate not pinned or changed")
+        FileLog.w(TAG, "TLS error ${error.primaryError} for $errHost; certificate not from the server's CA, not pinned, or changed")
         if (errHost == host && isPlayerUrl(Uri.parse(error.url))) {
             main.post { if (!disposed) { loadFailed = true; showOffline(certChanged = true) } }
         }

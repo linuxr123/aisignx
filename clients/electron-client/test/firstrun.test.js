@@ -19,8 +19,17 @@ test('the file lives in ProgramData\AiSignX', () => {
 });
 
 test('a good file gives the normalized server and the token', () => {
-  assert.deepEqual(F.parseSetup(good(), NOW), { server: 'http://192.168.1.19:5000', token: TOKEN });
-  assert.deepEqual(F.parseSetup('\uFEFF' + good({ server: 'https://signs.example.com/' }), NOW), { server: 'https://signs.example.com', token: TOKEN });
+  assert.deepEqual(F.parseSetup(good(), NOW), { server: 'http://192.168.1.19:5000', token: TOKEN, caSha256: null });
+  assert.deepEqual(F.parseSetup('\uFEFF' + good({ server: 'https://signs.example.com/' }), NOW), { server: 'https://signs.example.com', token: TOKEN, caSha256: null });
+});
+
+test('the CA fingerprint comes along for an https server (caSha256 or ca_sha256), and only a well-formed one', () => {
+  const sha = 'ab'.repeat(32);
+  const https = { server: 'https://signs.lan:8443' };
+  assert.equal(F.parseSetup(good(Object.assign({ caSha256: sha }, https)), NOW).caSha256, sha);
+  assert.equal(F.parseSetup(good(Object.assign({ ca_sha256: sha.toUpperCase() }, https)), NOW).caSha256, sha);
+  assert.equal(F.parseSetup(good(Object.assign({ caSha256: 'abc' }, https)), NOW).caSha256, null);
+  assert.equal(F.parseSetup(good({ caSha256: sha }), NOW).caSha256, null); // plain http: nothing to check
 });
 
 test('anything else is refused: no token, a bad token, a bad or hostile server, junk', () => {
@@ -44,7 +53,7 @@ test('readSetup reads a real file, and consume deletes it (and is fine when it i
   const f = path.join(d, 'setup.json');
   assert.equal(F.readSetup(f, NOW), null);                       // no file
   fs.writeFileSync(f, good());
-  assert.deepEqual(F.readSetup(f, NOW), { server: 'http://192.168.1.19:5000', token: TOKEN });
+  assert.deepEqual(F.readSetup(f, NOW), { server: 'http://192.168.1.19:5000', token: TOKEN, caSha256: null });
   assert.equal(F.consume(f), true);
   assert.equal(fs.existsSync(f), false);
   assert.equal(F.consume(f), true);

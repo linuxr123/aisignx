@@ -35,7 +35,8 @@ function describe(err) {
   return (err && (err.code || err.message)) || 'unknown error';
 }
 
-// cfg: {serverUrl, certPin}. opts.ca overrides the CA list (tests).
+// cfg: {serverUrl, certPin, caSha256, caPem}. opts.ca overrides the CA list (tests); opts.capture === false
+// skips reading the certificate for the trust card. An untrusted result carries the TLS error code.
 async function checkServer(cfg, opts) {
   const agent = trust.agentFor(cfg, opts);
   try {
@@ -46,10 +47,13 @@ async function checkServer(cfg, opts) {
     return { result: 'not-aisignx', message: 'This address is not an AiSignX server' };
   } catch (err) {
     if (cfg.serverUrl.startsWith('https:') && trust.isCertError(err)) {
+      const pinned = !!(cfg.certPin || cfg.caPem);
+      const code = err.code || '';
+      if (opts && opts.capture === false) return { result: 'untrusted', message: err.message, code, pinMismatch: pinned };
       try {
         const card = await trust.capture(cfg.serverUrl, opts);
-        const message = cfg.certPin ? 'Server certificate changed' : 'The server certificate is not trusted';
-        return { result: 'untrusted', message, card, pinMismatch: !!cfg.certPin };
+        const message = pinned ? 'Server certificate changed' : 'The server certificate is not trusted';
+        return { result: 'untrusted', message, card, code, pinMismatch: pinned };
       } catch (e2) {
         return { result: 'unreachable', message: "Can't reach the server (" + describe(e2) + ')' };
       }

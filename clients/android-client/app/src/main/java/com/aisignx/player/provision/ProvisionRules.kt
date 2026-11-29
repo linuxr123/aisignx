@@ -1,6 +1,7 @@
 package com.aisignx.player.provision
 
 import com.aisignx.player.ServerUrl
+import com.aisignx.player.net.Tls
 import org.json.JSONObject
 
 /**
@@ -16,23 +17,47 @@ object ProvisionRules {
     fun chooseMode(allowed: List<Int>?): Int? =
         if (allowed.isNullOrEmpty() || MODE_FULLY_MANAGED in allowed) MODE_FULLY_MANAGED else null
 
-    /** [commandKey]: the server's public command key (32 raw bytes) to pin, or null when absent or unusable. */
-    class Extras(val serverUrl: String, val secret: String, val commandKey: ByteArray? = null) {
-        override fun toString() = "Extras($serverUrl, secret=[hidden], commandKey=${commandKey != null})" // never print the secret
+    /**
+     * [commandKey]: the server's public command key (32 raw bytes) to pin, or null when absent or unusable.
+     * [caSha256]: SHA-256 of the server's own CA (64 lowercase hex), or null when absent or unusable.
+     */
+    class Extras(
+        val serverUrl: String, val secret: String, val commandKey: ByteArray? = null, val caSha256: String? = null,
+        /** The QR code asked for the CA in the device's certificate store (Device Owner). Never without [caSha256]. */
+        val caDeviceWide: Boolean = false,
+    ) {
+        override fun toString() = // never print the secret
+            "Extras($serverUrl, secret=[hidden], commandKey=${commandKey != null}, ca=${caSha256?.take(16)}, deviceWide=$caDeviceWide)"
+    }
+
+    /**
+     * The "ca_device_wide" admin extra: true only for a boolean true or the text "true" (the QR reader may hand JSON
+     * values over as text). Anything else, or a missing extra, keeps the CA for the app only (the default).
+     */
+    fun deviceWideFlag(value: Any?): Boolean = when (value) {
+        is Boolean -> value
+        is String -> value.trim().equals("true", ignoreCase = true)
+        else -> false
     }
 
     private val SECRET_RE = Regex("^[\\x21-\\x7e]{1,128}$")
 
     /**
-     * The admin extras bundle {server_url, pairing_secret, command_key}; null when the address or the secret is
-     * missing or unusable. A missing or malformed command key does not stop provisioning (the device then pins
-     * the key on first contact instead); it is never half-accepted. The address must be a plain origin (no path),
-     * exactly as the server's clean_base_url requires, so both sides agree.
+     * The admin extras bundle {server_url, pairing_secret, command_key, ca_sha256}; null when the address or the
+     * secret is missing or unusable. A missing or malformed command key does not stop provisioning (the device then
+     * pins the key on first contact instead); it is never half-accepted. The same for ca_sha256: without it an https
+     * server must be trusted by the platform (or in setup). The address must be a plain origin (no path), exactly
+     * as the server's clean_base_url requires, so both sides agree.
+     * [caDeviceWide]: the raw "ca_device_wide" extra (QR code only; see [deviceWideFlag]). It counts only with a
+     * usable CA fingerprint.
      */
-    fun parseExtras(serverUrl: String?, secret: String?, commandKey: String? = null): Extras? {
+    fun parseExtras(
+        serverUrl: String?, secret: String?, commandKey: String? = null, caSha256: String? = null, caDeviceWide: Any? = null,
+    ): Extras? {
         val url = ServerUrl.normalize(serverUrl) ?: return null
         if (secret == null || !SECRET_RE.matches(secret)) return null
-        return Extras(url, secret, parseCommandKey(commandKey))
+        val ca = if (url.startsWith("https://")) Tls.normalizeSha256(caSha256) else null
+        return Extras(url, secret, parseCommandKey(commandKey), ca, ca != null && deviceWideFlag(caDeviceWide))
     }
 
     /**
@@ -43,8 +68,8 @@ object ProvisionRules {
     fun canPairFromLink(alreadyConfigured: Boolean, setupPending: Boolean, extras: Extras?): Boolean =
         !alreadyConfigured && !setupPending && extras != null
 
-    /** What aisignx://pair?server=..&secret=..&key=.. carries; each part is checked again by [parseExtras]. */
-    class PairLink(val server: String?, val secret: String?, val key: String?)
+    /** What aisignx://pair?server=..&secret=..&key=..&ca=.. carries; each part is checked again by [parseExtras]. */
+    class PairLink(val server: String?, val secret: String?, val key: String?, val ca: String? = null)
 
     /** Parses the link of the admin's "install as an app" page. Null for anything that is not that link. */
     fun parsePairLink(text: String?): PairLink? {
@@ -58,7 +83,7 @@ object ProvisionRules {
             val value = try { java.net.URLDecoder.decode(part.substring(i + 1), "UTF-8") } catch (_: Exception) { return null }
             if (name !in q) q[name] = value   // the first one wins: a repeated name cannot override it
         }
-        return PairLink(q["server"], q["secret"], q["key"])
+        return PairLink(q["server"], q["secret"], q["key"], q["ca"])
     }
 
     /** Base64 of exactly 32 raw bytes (a public Ed25519 key), else null. */
@@ -121,6 +146,13 @@ object ProvisionRules {
             return false
         }
     }
+
+    /**
+     * Before the claim: an https server named with a CA fingerprint whose CA the app does not have yet must first
+     * hand out that CA (CaFetch). Plain http and set-ups without a fingerprint go straight to the claim.
+     */
+    fun needsCa(serverUrl: String, expectedCa: String?, haveCa: String?): Boolean =
+        serverUrl.startsWith("https://") && expectedCa != null && expectedCa != haveCa
 
     fun statusOf(body: String): String? = try { JSONObject(body).opt("status") as? String } catch (_: Exception) { null }
 

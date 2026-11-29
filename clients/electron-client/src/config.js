@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { sanitizeUnlock } = require('./unlock');
+const ca = require('./ca');
 
 const CONFIG_FILE = 'config.json';
 const CLIENT_ID_FILE = 'client_id.txt';
@@ -19,7 +20,10 @@ function defaults() {
   // allowInput / kioskLock: the display's "Player controls" and "Lock player" options, copied
   // from the manifest so an offline start applies them. allowInput is true until the server
   // says otherwise (the legacy default, as on Android).
-  return { serverUrl: '', port: 0, certPin: null, autostart: true, unlock: null, allowInput: true, kioskLock: false };
+  // caSha256 / caPem: the server's own CA (ca.js). caSha256 can come alone (the set-up script); caPem is kept
+  // only when it is that CA. certPin: an older leaf pin, dropped once the CA alone works.
+  return { serverUrl: '', port: 0, certPin: null, caSha256: null, caPem: null, autostart: true, unlock: null,
+    allowInput: true, kioskLock: false };
 }
 
 // Throws an Error with a user-facing message when the address is not acceptable.
@@ -79,6 +83,12 @@ function sanitize(raw) {
   if (raw.certPin) {
     if (!isValidPin(raw.certPin)) throw new Error('bad certPin');
     cfg.certPin = { sha256: raw.certPin.sha256, caPem: raw.certPin.caPem };
+  }
+  // A bad fingerprint or a CA that does not match it is dropped, never thrown (setup or the server can fix it).
+  if (cfg.serverUrl.startsWith('https:')) {
+    cfg.caSha256 = ca.normalizeSha(raw.caSha256);
+    const parsed = cfg.caSha256 && typeof raw.caPem === 'string' ? ca.parseCa(raw.caPem, cfg.caSha256) : null;
+    cfg.caPem = parsed ? parsed.pem : null;
   }
   if (raw.autostart !== undefined) cfg.autostart = raw.autostart !== false;
   cfg.unlock = sanitizeUnlock(raw.unlock); // a bad value is dropped, never thrown

@@ -51,6 +51,8 @@ object LockTask {
         val dpm = dpm(activity) ?: return false
         try { activity.stopLockTask() } catch (_: Exception) { }
         LockdownApplier.releaseNow(activity, homeMode, full = true) // directly: never skipped by a back-off
+        // The server's CA leaves the device store (only the owner can remove it); the app keeps trusting it for itself.
+        com.aisignx.player.shell.DeviceCa.remove(activity, com.aisignx.player.AiSignXApp.from(activity).config.caPem)
         return try {
             dpm.clearDeviceOwnerApp(activity.packageName)
             FileLog.i(TAG, "device owner removed")

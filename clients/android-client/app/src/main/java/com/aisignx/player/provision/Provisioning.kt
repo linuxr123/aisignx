@@ -8,7 +8,10 @@ import android.os.Build
 import android.webkit.CookieManager
 import com.aisignx.player.AiSignXApp
 import com.aisignx.player.FileLog
+import com.aisignx.player.net.CaFetch
 import com.aisignx.player.net.Http
+import com.aisignx.player.net.Tls
+import com.aisignx.player.shell.DeviceCa
 import com.aisignx.player.shell.AgentStore
 import com.aisignx.player.shell.KeyPin
 import com.aisignx.player.ui.LockTask
@@ -29,6 +32,7 @@ object Provisioning {
     private const val PREFS = "provision"
     private const val KEY_SECRET = "secret"
     private const val KEY_COOKIES = "claimed_cookies"
+    private const val KEY_CA = "ca_sha256"
 
     private fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -43,7 +47,8 @@ object Provisioning {
         } else {
             intent?.getParcelableExtra(DevicePolicyManager.EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE)
         }
-        return accept(ctx, bundle?.getString("server_url"), bundle?.getString("pairing_secret"), bundle?.getString("command_key"))
+        return accept(ctx, bundle?.getString("server_url"), bundle?.getString("pairing_secret"), bundle?.getString("command_key"),
+            caSha256 = bundle?.getString("ca_sha256"), caDeviceWide = bundle?.get("ca_device_wide"))
     }
 
     /**
@@ -52,15 +57,21 @@ object Provisioning {
      * signage tablet should boot into it); the Lock player switch from the web page decides the rest.
      */
     @Synchronized
-    fun accept(ctx: Context, serverUrl: String?, secret: String?, commandKey: String? = null, homeMode: Boolean = true): Boolean {
+    fun accept(
+        ctx: Context, serverUrl: String?, secret: String?, commandKey: String? = null, homeMode: Boolean = true,
+        caSha256: String? = null, caDeviceWide: Any? = null,
+    ): Boolean {
         val config = AiSignXApp.from(ctx).config
         if (pending(ctx) || config.isConfigured) return false
-        val extras = ProvisionRules.parseExtras(serverUrl, secret)
+        val extras = ProvisionRules.parseExtras(serverUrl, secret, commandKey, caSha256, caDeviceWide)
         if (extras == null) {
             FileLog.w(TAG, "provisioning extras missing or invalid")
             return false
         }
         config.saveServer(extras.serverUrl, null)
+        // The server's CA goes into the device's certificate store only when the QR code asks for it (DeviceCa).
+        config.caDeviceWide = extras.caDeviceWide
+        FileLog.i(TAG, if (extras.caDeviceWide) "the server CA is to be trusted device-wide" else "the server CA is trusted by this app only")
         // A managed tablet boots into the player (Home app); a phone installed as an app keeps its own launcher.
         config.homeMode = homeMode
         LockTask.trySetHomeAlias(ctx, homeMode)
@@ -69,7 +80,10 @@ object Provisioning {
             AgentStore(ctx).apply { forgetKeyPins(); pinKey(extras.serverUrl, it) }
             FileLog.i(TAG, "command key ${KeyPin.fingerprint(it)} pinned from the QR code")
         } ?: FileLog.w(TAG, "no usable command key in the QR code; it is pinned on first contact instead")
-        prefs(ctx).edit().putString(KEY_SECRET, extras.secret).commit()
+        if (extras.caSha256 == null && extras.serverUrl.startsWith("https://")) {
+            FileLog.w(TAG, "no usable CA fingerprint in the set-up; the server certificate must be trusted another way")
+        }
+        prefs(ctx).edit().putString(KEY_SECRET, extras.secret).putString(KEY_CA, extras.caSha256).commit()
         FileLog.i(TAG, "provisioned for ${extras.serverUrl}; claiming the pairing")
         return true
     }
@@ -86,12 +100,31 @@ object Provisioning {
         // A claim that worked before the process died: the server forgets the code after one claim, so the
         // credential kept here is all that is left of it.
         savedCookies(ctx)?.let { return Attempt(ProvisionRules.Claim.PAIRED, it) }
+        // The server's CA first (fingerprint from the QR code or link): the claim then runs over CA-pinned https.
+        val expectedCa = prefs(ctx).getString(KEY_CA, null)
+        if (ProvisionRules.needsCa(origin, expectedCa, config.caSha256)) {
+            when (val r = CaFetch.fetch(origin, expectedCa!!)) {
+                is CaFetch.Result.Ok -> {
+                    config.saveCa(Tls.fingerprint(r.ca.encoded), r.pem)
+                    FileLog.i(TAG, "server CA ${expectedCa.take(16)} downloaded and matches the set-up")
+                    DeviceCa.install(ctx, r.pem)
+                }
+                is CaFetch.Result.Mismatch -> {
+                    FileLog.w(TAG, "the server's CA does not match the fingerprint in the set-up; trying again")
+                    return Attempt(ProvisionRules.Claim.RETRY, emptyList())
+                }
+                is CaFetch.Result.Failed -> {
+                    FileLog.i(TAG, "server CA not downloaded yet (${r.reason})")
+                    return Attempt(ProvisionRules.Claim.RETRY, emptyList())
+                }
+            }
+        }
         val body = JSONObject().put("pairing_secret", secret).put("credential", "cookie").toString()
         val req = Request.Builder().url("$origin/api/player/v1/pair/status")
             .header("Accept", "application/json")
             .post(body.toRequestBody("application/json".toMediaType())).build()
         return try {
-            val client = Http.client(config.certPin).newBuilder().followRedirects(false).build()
+            val client = Http.client(config.trust()).newBuilder().followRedirects(false).build()
             client.newCall(req).execute().use { r ->
                 val text = r.peekBody(16 * 1024).string()
                 val c = ProvisionRules.classify(r.code, ProvisionRules.statusOf(text))
@@ -134,7 +167,7 @@ object Provisioning {
 
     /** Done (paired, or given up): forget the secret and the kept credential. */
     fun complete(ctx: Context) {
-        prefs(ctx).edit().remove(KEY_SECRET).remove(KEY_COOKIES).commit()
+        prefs(ctx).edit().remove(KEY_SECRET).remove(KEY_COOKIES).remove(KEY_CA).commit()
     }
 
     /**

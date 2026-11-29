@@ -86,17 +86,31 @@ app. v3 keeps its data in its own folder, so nothing from v2 is reused or overwr
    and press **Test**. The test calls `/healthz` and must find an AiSignX server.
 2. HTTPS with a certificate trusted by Windows (a public CA or your own CA installed in the
    Windows certificate store) just works.
-3. A self-signed certificate shows a trust card with its SHA-256 fingerprint. Compare it with
-   `openssl x509 -noout -fingerprint -sha256 -in cert.pem` on the server, then tick
-   **Trust this certificate**. Only that exact certificate is accepted afterwards (pinning).
-   If the server's certificate changes, the screen shows "Server certificate changed" and
-   keeps playing cached content until you re-run setup. A certificate issued by a private CA
-   cannot be pinned: install that CA in the Windows store instead.
-4. Plain http to a non-private address shows a warning but is allowed.
-5. **Save and start** opens the player full screen; pair it in the admin.
+3. The server's own CA (AiSignX 3 servers make one): a PC set up with the admin's set-up script gets the
+   CA fingerprint (`caSha256` in `setup.json`); the app downloads `/ca.crt`, keeps it only if the
+   fingerprint matches (`caSha256` and `caPem` in `config.json`), and trusts certificates that CA issues
+   for this server, with the normal host name check. The script also imports the CA into Windows.
+   Set up by hand, the trust card shows the **CA fingerprint** when the server sends its CA: compare it
+   with **System > HTTPS** and tick **Trust this server's CA**. Renewed certificates keep working.
+   Before it offers the CA, setup tests the CA at this address. A CA pin checks the host name. When the
+   certificate does not name the address, setup says so: issue the certificate again on **System > HTTPS**
+   (Issue again with these addresses), or use an address it names. Only if you choose it, the box becomes
+   **Trust only this certificate instead** (the old leaf pin; it stops working when the server renews it).
+   The server's CA limits the DNS names it may vouch for, and Electron's TLS library enforces that. A CA with IP
+   address constraints (which that library refuses) is handled by the app itself (`src/nc.js`). A certificate outside
+   the limits is refused.
+   This is unit-tested only; it has not run on a real PC against a real server yet.
+4. An older server with one self-signed certificate shows that certificate's SHA-256 fingerprint. Compare it
+   with `openssl x509 -noout -fingerprint -sha256 -in cert.pem`, then tick **Trust this certificate**. Only that
+   exact certificate is accepted (pinning). A PC that pinned one certificate learns the server's CA from the
+   server (app 3.7.1 or later, over the pinned connection) and drops the pin once the CA alone works.
+   If the certificate changes in another way, the screen shows "Server certificate changed" and keeps
+   playing cached content until you re-run setup.
+5. Plain http to a non-private address shows a warning but is allowed.
+6. **Save and start** opens the player full screen; pair it in the admin.
 
 Changing the server, or **Forget server**, clears the pairing cookie, local storage, both
-caches and the pin. The client ID stays. Saving a different server address in setup counts as
+caches, the pin and the server's CA. The client ID stays. Saving a different server address in setup counts as
 changing the server, so it clears the same things and the screen must be paired again (give the
 server a fixed address or a DNS name).
 
@@ -355,7 +369,17 @@ another program holds the port at startup, the screen says "Local port in use" a
   rebinding). Cached media is served only to requests that carry the screen's own cookie.
 - Chromium never talks to the AiSignX server directly, so there is no certificate-error
   override anywhere. TLS to the server is verified in Node with the bundled and Windows CA
-  stores plus, optionally, the pinned certificate.
+  stores plus, optionally, the server's CA or the pinned certificate. The server's CA name constraints are
+  checked by `src/nc.js`.
+- A CA in the Windows store whose name constraints Electron's TLS library refuses (IP address ranges, or a
+  type it does not know) would make every certificate it issued fail. The player and the privileged agent
+  give TLS a copy of that CA without the constraints and check them in `src/nc.js`. A certificate outside
+  them is refused. This is unit-tested under the real Electron runtime (`test/store-nc.test.js`); it has
+  not run on a real PC yet.
+- Where a paired PC gets the server's CA: `/ca.crt` (the server's address, then plain http on port 5000) when
+  `setup.json` gave `caSha256`; otherwise its own GET of `/api/player/v1/manifest` (`ca_sha256`, `ca_pem`) over
+  the connection it already trusts, every 6 hours or soon after the page's manifest names a CA. It does not
+  read the heartbeat answer, and it does not use `ca_url`.
 - The proxy removes the `Secure` attribute from cookies, because the hop to Chromium is
   `http://127.0.0.1`. That hop never leaves the machine.
 - Renderers are sandboxed with context isolation. The player page gets only
@@ -368,6 +392,7 @@ another program holds the port at startup, the screen says "Local port in use" a
 src/main.js            app lifecycle, IPC, wiring
 src/config.js          config.json, client_id, server URL rules
 src/trust.js           CA list, pinning agent, certificate capture
+src/nc.js              NameConstraints Electron's TLS refuses, checked by the app (also in the agent bundle)
 src/health.js          setup's /healthz test
 src/agent.js           device agent: commands, heartbeat file, watchdog task (stands down for the agent via agent/delegate.js)
 src/agent-svc/         the privileged agent (SYSTEM): main, core, updater, ops, ecies, authenticode, config, state

@@ -27,6 +27,8 @@ const agentClaim = require('./agent-claim');
 const { createClaimer } = agentClaim;
 const firstrun = require('./firstrun');
 const { createBrightness } = require('./brightness');
+const { createCaSync } = require('./ca-sync');
+const { checkServer } = require('./health');
 
 function argValue(name) {
   const hit = process.argv.find((a) => a.startsWith('--' + name + '='));
@@ -61,6 +63,7 @@ const S = {
   player: null, setup: null, cookie: '', retryTimer: null, quitting: false,
   gate: null, unlockWin: null, lock: null, agent: null, sessionEnd: false,
   bright: null, brightCap: null, // brightness.js; brightCap: what the loaded page was told
+  caSync: null, // ca-sync.js: the server's own CA (step 8c)
 };
 
 function origin() {
@@ -128,6 +131,22 @@ async function startProxy() {
   Object.assign(S, { proxy, upstream, pageCache, mediaCache });
   await refreshCookie();
   log.info('proxy listening on', proxy.origin, 'for', S.cfg.serverUrl);
+  if (S.caSync) S.caSync.tick();
+}
+
+// The server's CA: downloaded when the set-up gave its fingerprint, learned from the server over the
+// trusted connection otherwise, and the old leaf pin dropped once the CA alone works (ca-sync.js).
+function startCaSync() {
+  S.caSync = createCaSync({
+    log,
+    getConfig: () => S.cfg,
+    save: (next) => { S.cfg = config.saveConfig(DATA, next); return S.cfg; },
+    onTrust: (cfg) => { if (S.upstream) S.upstream.retrust(cfg); },
+    getUpstream: () => S.upstream,
+    getToken: () => S.cookie,
+    check: (cfg) => checkServer(cfg),
+  });
+  setInterval(() => S.caSync.tick(), 60000);
 }
 
 async function startPlayer() {
@@ -187,7 +206,7 @@ async function onForget() {
   await wipeServerData();
   if (S.agent) S.agent.disableWatchdog().catch(() => {});
   S.cfg = config.saveConfig(DATA, Object.assign({}, S.cfg,
-    { serverUrl: '', certPin: null, unlock: null, allowInput: true, kioskLock: false }));
+    { serverUrl: '', certPin: null, caSha256: null, caPem: null, unlock: null, allowInput: true, kioskLock: false }));
   S.lock.configure({ kioskLock: false });
   S.gate.reset();
   log.info('server forgotten');
@@ -219,6 +238,7 @@ function registerIpc() {
   ipcMain.on('shell-manifest', (event, json) => {
     if (!fromPlayer(event) || typeof json !== 'string') return;
     applySettings(json);
+    if (S.caSync && S.caSync.hint(json)) S.caSync.tick();
     if (S.agent) S.agent.onManifest(json);
     if (S.mediaCache) S.mediaCache.onManifest(json);
   });
@@ -446,18 +466,22 @@ async function main() {
     const pre = firstrun.readSetup(file);
     if (pre) {
       try {
-        S.cfg = config.saveConfig(DATA, Object.assign({}, S.cfg, { serverUrl: pre.server, port: await firstFreePort() }));
+        S.cfg = config.saveConfig(DATA, Object.assign({}, S.cfg,
+          { serverUrl: pre.server, port: await firstFreePort(), caSha256: pre.caSha256, caPem: null }));
         S.firstRun = { server: pre.server, token: pre.token, file };
       } catch (e) {
         log.error('could not use the set-up file', e.message);
       }
     }
   }
+  startCaSync();
   if (!S.cfg.serverUrl || !S.cfg.port) {
     openSetup();
     return;
   }
   kiosk.applyAutostart(S.cfg.autostart);
+  // A fingerprint from the set-up script but no CA yet: download it first, so the first connection is pinned.
+  if (S.cfg.caSha256 && !S.cfg.caPem) await S.caSync.tick();
   await startPlayer();
 }
 

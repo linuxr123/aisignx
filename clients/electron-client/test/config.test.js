@@ -36,8 +36,8 @@ test('saveConfig writes atomically and loadConfig reads it back', () => {
   assert.ok(!fs.existsSync(path.join(dir, 'config.json.tmp')));
   const { config: cfg, status } = config.loadConfig(dir);
   assert.equal(status, 'ok');
-  assert.deepEqual(cfg, { serverUrl: 'http://10.0.0.5:5000', port: 47800, certPin: pin, autostart: false, unlock: null,
-    allowInput: true, kioskLock: false });
+  assert.deepEqual(cfg, { serverUrl: 'http://10.0.0.5:5000', port: 47800, certPin: pin, caSha256: null, caPem: null,
+    autostart: false, unlock: null, allowInput: true, kioskLock: false });
   assert.ok(!JSON.stringify(cfg).toLowerCase().includes('token'));
 });
 

@@ -29,6 +29,8 @@ foreach ($d in $out, $stage) { if (Test-Path -LiteralPath $d) { Remove-Item -Lit
 Get-ChildItem -LiteralPath $unpacked -Force | Where-Object { $_.Name -ne 'resources' -and $_.Name -ne ($pkg.build.productName + '.exe') } | Copy-Item -Destination $stage -Recurse -Force
 Copy-Item -LiteralPath $exeSrc -Destination (Join-Path $stage 'aisignx-agent.exe')
 foreach ($d in 'agent', 'agent-svc') { Copy-Item -LiteralPath (Join-Path $root "src\$d") -Destination (Join-Path $stage "src\$d") -Recurse -Force }
+# src\agent-svc\http.js requires ..\nc (the CA name constraints check, shared with the player).
+Copy-Item -LiteralPath (Join-Path $root 'src\nc.js') -Destination (Join-Path $stage 'src\nc.js')
 Copy-Item -LiteralPath (Join-Path $root 'package.json') -Destination $stage
 $ps = Join-Path $stage 'ps'
 New-Item -ItemType Directory -Path $ps | Out-Null

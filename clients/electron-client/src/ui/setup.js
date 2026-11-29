@@ -35,6 +35,17 @@
     if (r.card) {
       $('trust-title').textContent = r.card.pinMismatch ? 'Server certificate changed' : 'Certificate not trusted';
       $('fp').textContent = r.card.fingerprint;
+      // The CA cannot work at this address (caCheck 'host' or 'failed'): the box trusts only this certificate.
+      var leafOnly = !!r.card.caFingerprint && r.card.caCheck !== 'ok';
+      var viaCa = !!r.card.caFingerprint && !leafOnly;
+      $('ca-fp').textContent = r.card.caFingerprint || '';
+      show($('ca-fp'), !!r.card.caFingerprint);
+      show($('ca-fp-label'), !!r.card.caFingerprint);
+      show($('ca-hint'), viaCa);
+      show($('leaf-hint'), !viaCa && !leafOnly);
+      show($('leaf-only-hint'), leafOnly);
+      $('trust-text').textContent = viaCa ? "Trust this server's CA" : (leafOnly
+        ? 'Trust only this certificate instead (stops working when the server renews it)' : 'Trust this certificate for this server');
       $('subject').textContent = r.card.subject || '';
       $('valid-to').textContent = r.card.validTo || '';
       show($('trust-label'), r.card.pinnable);
@@ -63,7 +74,9 @@
   function doSave() {
     busy(true);
     setResult('Saving...', '');
-    api.save({ serverUrl: server.value.trim(), trust: trust.checked, autostart: $('autostart').checked })
+    var leafOnly = !!(last && last.card && last.card.caFingerprint && last.card.caCheck !== 'ok');
+    api.save({ serverUrl: server.value.trim(), trust: trust.checked, trustMode: leafOnly ? 'leaf' : 'ca',
+      autostart: $('autostart').checked })
       .then(function (r) {
         busy(false);
         if (r && r.ok) setResult('Saved. Starting the player...', 'ok');
@@ -80,6 +93,7 @@
       if (r.result === 'ok') { doSave(); return; }
       if (r.result === 'untrusted') {
         if (trust.checked) doSave();
+        else if (r.card && r.card.caFingerprint && r.card.caCheck !== 'ok') setResult(r.message, 'warn');
         else setResult('Tick "Trust this certificate" after comparing the fingerprint, or install the CA.', 'warn');
         return;
       }

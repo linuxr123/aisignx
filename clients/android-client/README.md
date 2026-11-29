@@ -48,10 +48,34 @@ media cache on first start; the screen is set up and paired again.
 1. Open **AiSignX Player**. Enter the server address, for example `192.168.1.20:5000` or
    `https://signage.example.lan`, and press **Test**.
    - "Connected to an AiSignX server": press **Save and start**.
-   - A certificate card appears when the server uses https with a certificate this device
-     does not trust (self-signed). Compare the SHA-256 fingerprint with the one printed on
-     the server: `openssl x509 -noout -fingerprint -sha256 -in cert.pem`. Tick **Trust this
-     certificate** only if they match. The pin applies to this server only.
+   - You can paste the admin's install link (`aisignx://pair?...`) into the address field. When it
+     has the server's CA fingerprint (`ca=`), the app downloads `/ca.crt`, keeps it only if the
+     fingerprint matches, and trusts that CA for this server. Nothing to compare by hand.
+   - Otherwise a card appears when the server uses https with a certificate this device does not
+     trust. When the server sends its own CA (AiSignX 3 servers do), the card shows the **CA**
+     fingerprint: compare it with **System > HTTPS** on the server and tick **Trust this server's CA**.
+     Certificates the server renews later are then trusted too. An older server with a single
+     self-signed certificate shows that certificate's fingerprint instead (compare with
+     `openssl x509 -noout -fingerprint -sha256 -in cert.pem`); that pin is for this one certificate.
+   - The app checks the host name for certificates issued by the CA. Address the server by a name or IP
+     that is in its certificate (System > HTTPS lists them). Setup tests this before it offers the CA. When the
+     certificate does not name the address, it says so: issue it again on **System > HTTPS** (Issue again with
+     these addresses), or use an address it names. Only if you choose it, the box becomes **Trust only this
+     certificate instead** (a leaf pin; it stops working when the server renews it).
+   - A CA with name constraints (private IP ranges, local names) is checked by the app itself
+     (`NameConstraints.kt`): Java's checks skip a trust anchor's own constraints. A certificate outside them is
+     refused. Unit-tested on the JVM only, not with Conscrypt on a device.
+   - Where a paired screen gets the server's CA: its own GET of `/api/player/v1/manifest` (`ca_sha256`, `ca_pem`)
+     over the connection it already trusts, every 6 hours or soon after the page's manifest names a CA. It does
+     not read the heartbeat answer. `/ca.crt` is downloaded only during setup and QR provisioning (the server's
+     address, then plain http on port 5000); the app does not use `ca_url`.
+   - By default only the app trusts the server's CA. A tablet set up by QR code as Device Owner also puts the CA
+     in Android's certificate store (so Chrome and other apps trust it) only when the QR code's extras have
+     `"ca_device_wide": true`. Off by default. The parsing of that extra is unit-tested only; the install has
+     not run on a real tablet.
+   - Screens that pinned one certificate with an older app learn the CA from the server by themselves
+     (app 3.0.13 or later) and then drop the old pin. See docs/android-kiosk.md.
+     The CA trust is unit-tested only; it has not run on a real tablet or TV box yet.
    - Plain http to a public address shows a warning. On a LAN it is silent.
 2. The player shows a pairing code. In the admin, open **Displays > Pair a display** and enter it.
    The admin shows the player as `android-3.0.3` with the device model.
@@ -59,8 +83,9 @@ media cache on first start; the screen is set up and paired again.
 
 **Back to setup:** hold the remote's OK (D-pad center) or Menu key for 1.5 seconds, or tap
 the top-left corner of a touch screen 7 times within 3 seconds, then confirm.
-**Forget server** clears the cookie (the display credential), web storage, both caches and
-the certificate pin. The client ID stays.
+**Forget server** clears the cookie (the display credential), web storage, both caches,
+the certificate pin and the server's CA (as Device Owner also from the device store, if it is there).
+Removing Device Owner also removes it. The client ID stays.
 
 Changing the server address (also its IP or port) means pairing the screen again, because
 the credential belongs to the server's origin. Give the server a DHCP reservation or a DNS
@@ -281,7 +306,7 @@ one rotation). It never contains cookies. Debug builds allow Chrome remote debug
 ```
 app/src/main/java/com/aisignx/player/
   AiSignXApp.kt  Config.kt  ServerUrl.kt  FileLog.kt
-  net/      Tls.kt (pinning trust manager, capture), Http.kt (OkHttp, /healthz)
+  net/      Tls.kt (pinning trust manager, capture), NameConstraints.kt, Http.kt (OkHttp, /healthz)
   cache/    PageCache.kt  MediaCache.kt  MediaDownloader.kt  Range.kt  Served.kt
   shell/    ShellInfo.kt (window.AiSignXShellInfo)  ShellPort.kt (window.AiSignXShellPort)
             Agent.kt (watchdog, command poll)  AgentRules.kt (pure rules)  AgentStore.kt  AgentRestart.kt

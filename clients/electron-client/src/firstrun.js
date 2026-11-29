@@ -6,6 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const ca = require('./ca');
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{20,128}$/;
 const MAX_AGE_MS = 24 * 3600 * 1000; // an old file is leftover from an abandoned set-up: ignore it
@@ -16,7 +17,8 @@ function setupFile(env) {
   return path.join(base, 'AiSignX', 'setup.json');
 }
 
-// Text of setup.json -> {server, token} or null. The server must pass the same rules as the setup window's address.
+// Text of setup.json -> {server, token, caSha256} or null. The server must pass the same rules as the setup window's
+// address. caSha256 (or ca_sha256): the server's CA fingerprint, 64 hex; null when absent, malformed or plain http.
 function parseSetup(text, now) {
   if (typeof text !== 'string' || text.length > MAX_BYTES) return null;
   let o;
@@ -27,7 +29,8 @@ function parseSetup(text, now) {
   try { server = config.normalizeServerUrl(o.server); } catch (e) { return null; }
   const created = Date.parse(o.created);
   if (!Number.isFinite(created) || (now || Date.now()) - created > MAX_AGE_MS || created - (now || Date.now()) > 3600 * 1000) return null;
-  return { server, token: o.token };
+  const caSha256 = server.startsWith('https:') ? ca.normalizeSha(o.caSha256 || o.ca_sha256) : null;
+  return { server, token: o.token, caSha256 };
 }
 
 // Reads the file. {server, token} or null (no file, unreadable, or not acceptable).

@@ -24,12 +24,15 @@
       <section id="trust-card" class="trust" hidden>
         <h2 id="trust-title">Certificate not trusted</h2>
         <dl>
+          <dt id="ca-fp-label" hidden>Server CA fingerprint (SHA-256)</dt><dd id="ca-fp" class="mono" hidden></dd>
           <dt>SHA-256 fingerprint</dt><dd id="fp" class="mono"></dd>
           <dt>Subject</dt><dd id="subject"></dd>
           <dt>Valid until</dt><dd id="valid-to"></dd>
         </dl>
-        <p class="hint">Compare with the server's certificate: <span class="mono">openssl x509 -noout -fingerprint -sha256 -in cert.pem</span></p>
-        <label id="trust-label" class="check"><input id="trust" type="checkbox"> Trust this certificate for this server</label>
+        <p id="ca-hint" class="hint" hidden>The server sent its own CA. Compare the CA fingerprint with System &gt; HTTPS on the server. Trusting the CA keeps working when the server renews its certificate.</p>
+        <p id="leaf-only-hint" class="hint" hidden>The server's CA cannot be used at this address. Best: issue the certificate again on System &gt; HTTPS, or use an address it names. Trusting only this certificate works until the server renews it.</p>
+        <p id="leaf-hint" class="hint">Compare with the server's certificate: <span class="mono">openssl x509 -noout -fingerprint -sha256 -in cert.pem</span></p>
+        <label id="trust-label" class="check"><input id="trust" type="checkbox"> <span id="trust-text">Trust this certificate for this server</span></label>
         <p id="install-ca" class="hint" hidden>This certificate is issued by a CA that this PC does not trust. Install your CA in the Windows certificate store (Local Computer, Trusted Root Certification Authorities), then test again.</p>
       </section>
 

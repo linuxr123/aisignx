@@ -35,8 +35,9 @@ function createUpstream(opts) {
   const base = new URL(opts.serverUrl);
   const origin = base.origin;
   const loopback = opts.loopbackOrigin;
-  const cfg = opts.config || { serverUrl: opts.serverUrl, certPin: null };
-  const agent = opts.agent || trust.agentFor(cfg);
+  let cfg = opts.config || { serverUrl: opts.serverUrl, certPin: null };
+  let agent = opts.agent || trust.agentFor(cfg);
+  const retired = [];
   const mod = base.protocol === 'https:' ? https : http;
 
   function requestHeaders(input) {
@@ -135,7 +136,19 @@ function createUpstream(opts) {
       });
   }
 
-  return { origin, request, forward, requestHeaders, responseHeaders, agent, close: () => agent.destroy() };
+  // The trust changed (the server's CA was learned, or the old leaf pin dropped): new requests use a new agent.
+  // The old one is not destroyed now, so a running SSE stream or download is not cut; close() ends both.
+  function retrust(next) {
+    if (opts.agent) return false;
+    retired.push(agent);
+    cfg = Object.assign({}, next, { serverUrl: opts.serverUrl });
+    agent = trust.agentFor(cfg);
+    return true;
+  }
+
+  return { origin, request, forward, requestHeaders, responseHeaders, retrust,
+    get agent() { return agent; },
+    close: () => { agent.destroy(); for (const a of retired.splice(0)) a.destroy(); } };
 }
 
 module.exports = { createUpstream, stripSecure, HOP };
