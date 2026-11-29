@@ -56,6 +56,26 @@ server address; making a new link replaces the old one. It carries no way to pai
 tablet QR code on the same page needs a factory-reset device; see [android-kiosk.md](android-kiosk.md) and
 [android-tv.md](android-tv.md).
 
+### Public HTTPS copy of the Android app
+
+A new tablet or phone does not trust this server's own certificate yet, so the Android QR code and the install link
+do not send it to this server for the app. They use a **public HTTPS copy** of the same file, such as the release
+asset on GitHub (`https://github.com/linuxr123/aisignx/releases/download/<tag>/<file>`).
+
+1. Publish the APK as a release asset (or use the project's own release of that version).
+2. On **Downloads**, paste its address in the field under the Android app and press **Check and save**.
+3. The server downloads it once. It keeps the address only when the size and the SHA-256 match the uploaded file,
+   and says why when they do not. Every redirect must stay on an allowed host and on `https://`.
+
+The allowed hosts are a setting at the bottom of the page (**Public HTTPS copies of the Android app**). The default is
+`github.com`, `objects.githubusercontent.com` and `release-assets.githubusercontent.com`. Empty the field and save to
+remove the address. The tablet checks the SHA-256 again against the checksum in the QR code.
+
+Without a public copy the QR page refuses to make a code, and the install link offers no download, unless the admin
+ticks **This site has no internet** (off by default). The app then comes from this server over plain HTTP on the LAN,
+still checked against its checksum. The download check is unit-tested with a mocked download; it has not been run
+against a real GitHub release yet.
+
 Android only lets an update replace an app that was signed with the same key, so keep using the same build
 type (debug or release) on a device; to switch, uninstall first. A fleet with both kinds updates fine as long as
 both builds of a version are on this page ([android-kiosk.md](android-kiosk.md), "Signing keys").

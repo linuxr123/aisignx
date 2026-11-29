@@ -18,7 +18,12 @@
     {% endfor %}
   </ul>
   {% if thumbprint %}<p class="small text-secondary mt-2 mb-0">The agent will accept updates only from the certificate with thumbprint <code>{{ thumbprint }}</code>.</p>{% endif %}
+  {% if ca_sha256 %}<p class="small text-secondary mt-2 mb-0">With an https address, the script first adds this server's certificate authority to the PC's trusted roots, only if its SHA-256 is <code class="text-break">{{ ca_sha256 }}</code>. It downloads <code>/ca.crt</code> over plain HTTP for that, then uses https for everything else.</p>{% endif %}
 </div></div>
+{% include "provision/_uncovered.html" %}
+{% if trust_notice %}
+<div class="alert alert-warning" style="max-width: 44rem">{{ trust_notice }} <a href="{{ url_for('https.index') }}">System &gt; HTTPS</a></div>
+{% endif %}
 
 {% if not problem %}
 <div class="card" style="max-width: 44rem"><div class="card-body">

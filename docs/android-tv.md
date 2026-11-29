@@ -22,8 +22,14 @@ does it from your PC over the network with Google's `adb` tool.
    address; or add `-Address 192.168.1.40`).
 4. The first time, the TV asks "Allow this computer?": choose **Always allow** and run the script again.
 
-The script finds `adb` (or downloads it from Google), downloads the app **from your server and checks its SHA-256**,
-installs it, and opens it with your server address already filled in. On the TV, wait for the green "connected" line and press
+The script finds `adb` (or downloads it from Google), downloads the app and **checks its SHA-256** (from the public HTTPS
+copy when the Downloads page has one, else from your server), installs it, and opens it with your server's HTTPS address and
+the fingerprint of the server's certificate authority already filled in (`adb shell am start` with the extras
+`com.aisignx.player.SERVER`, `com.aisignx.player.CA_SHA256` and `com.aisignx.player.CA_URL`). The app (version 3.0.13)
+then downloads the CA from `<server address>/ca.crt`, then from `http://<same host>:5000/ca.crt`, and keeps it only when the
+fingerprint matches. It does not use `CA_URL`. When the HTTPS certificate does not name the server address, the server
+refuses the script until the admin presses **Issue again with these addresses** on the Android set-up page. Only the script
+text and the app's unit tests are tested; it has not run against a TV box with the CA yet. On the TV, wait for the green "connected" line and press
 **Save**. It shows a short pairing code: type it in the admin under **Displays > Pair a display**.
 
 Add `-DeviceOwner` to also make the app the Device Owner (silent updates, remote reboot, Home mode). Android only allows
@@ -34,10 +40,14 @@ works as a normal app.
 
 If you cannot use a PC: the same **install link** page opens on the TV or a phone.
 
-1. On a phone, scan the QR code beside the link; on a TV box, use any file-download or browser app and type the short address
-   (for example `http://192.168.1.19:5000/get/K7M2Q9XD`, the code is not case sensitive).
-2. Press **Download the app**, then **Install** (allow installs from that app when Android asks).
-3. Open AiSignX, type the server address shown on the page, press **Test**, then **Save**, and pair with the code in the admin.
+1. On a phone, scan the QR code beside the link (an `https://` address; the phone warns once that it does not know the
+   certificate). On a TV box, use any file-download or browser app and type the short plain-HTTP form shown under the link
+   (for example `192.168.1.19:5000/get/K7M2Q9XD`, the code is not case sensitive).
+2. Press **Download the app**, then **Install** (allow installs from that app when Android asks). The button points at the
+   public HTTPS copy of the app (Downloads page). Without one the page offers no download, unless the admin made the link
+   with **This site has no internet** ticked: the app then comes from your server over plain HTTP.
+3. Open AiSignX, type the server address shown on the page (`https://...`), press **Test**, then **Save**, and pair with the
+   code in the admin. The page also shows the certificate fingerprint, to compare with the one the app shows.
 
 The free "Downloader by AFTVnews" app (package `com.esaba.downloader`, official page https://aftvnews.com/downloader) is one
 such app, but the PC script above is more reliable.
@@ -52,6 +62,8 @@ download and an **Open AiSignX and pair** button. After installing, that button 
 - It is a normal app, not a managed device: no silent updates or reboots from the web page, and the Wi-Fi fields are not used.
 - The QR code works for 24 hours and for one device; it holds the pairing secret, so do not share a screenshot.
 - Only a device with **no server set up yet** takes the link, and only after you confirm: an installed player never changes server this way.
+- The page's app download is the public HTTPS copy (or plain HTTP on the LAN when the admin ticked **no internet**). The
+  button passes the HTTPS address and the CA fingerprint to the app (`aisignx://pair?server=...&secret=...&key=...&ca=...&ca_url=...`).
 - Unit-tested (link parsing and the rules), not yet tried on a phone (testing checklist M7).
 
 ## Lock player on a TV box or phone (not Device Owner)

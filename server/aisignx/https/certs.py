@@ -2,12 +2,13 @@
 
 Pure functions plus a small folder of files (`server.crt`: the certificate and its chain, `server.key`: the private
 key). The built-in HTTPS listener (webserver.py) or nginx reads those two files; this server's own CA is in ca.py.
-Nothing here talks to a network. The only program it runs is icacls on Windows, to make a key file private.
+Nothing here talks to a network. Who may read a key file is decided in acl.py (icacls on Windows).
 """
 from __future__ import annotations
 
 import datetime as dt
 import ipaddress
+import logging
 import os
 import re
 import tempfile
@@ -17,6 +18,10 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from . import acl
+
+log = logging.getLogger("aisignx.https")
 
 CERT_FILE = "server.crt"
 KEY_FILE = "server.key"
@@ -176,71 +181,17 @@ def check_pair(cert_pem, key_pem, password: str | None = None, now: dt.datetime 
     return chain, key, problems
 
 
-def _own_sid() -> str | None:
-    """The SID of the account this process runs as (Windows), e.g. S-1-5-80-... for NT SERVICE\\AiSignX."""
-    import ctypes
-    from ctypes import wintypes
-
-    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
-    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
-                                             ctypes.POINTER(wintypes.DWORD)]
-    advapi32.ConvertSidToStringSidW.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.LPWSTR)]
-    kernel32.LocalFree.argtypes = [ctypes.c_void_p]
-    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
-    token = wintypes.HANDLE()
-    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
-        return None
-    try:
-        size = wintypes.DWORD()
-        advapi32.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))  # 1 = TokenUser
-        buf = ctypes.create_string_buffer(size.value)
-        if not advapi32.GetTokenInformation(token, 1, buf, size, ctypes.byref(size)):
-            return None
-        psid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]   # TOKEN_USER starts with the SID pointer
-        text = wintypes.LPWSTR()
-        if not advapi32.ConvertSidToStringSidW(psid, ctypes.byref(text)):
-            return None
-        try:
-            return text.value
-        finally:
-            kernel32.LocalFree(text)
-    finally:
-        kernel32.CloseHandle(token)
-
-
 def restrict_to_owner(path: Path) -> bool:
-    """Make a private key file readable by its owner only: mode 0600 on Linux; on Windows an ACL with only this
-    process's account, SYSTEM and Administrators (inheritance removed, icacls from System32). Best effort: False
-    when it could not be done (the folder's permissions then decide)."""
-    if os.name != "nt":
-        try:
-            os.chmod(path, 0o600)
-            return True
-        except OSError:
-            return False
-    import subprocess
-
-    sid = _own_sid()
-    icacls = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "icacls.exe"
-    if not sid or not icacls.is_file():
-        return False
-    grants = [f"*{s}:F" for s in dict.fromkeys((sid, "S-1-5-18", "S-1-5-32-544"))]
-    try:
-        done = subprocess.run([str(icacls), str(path), "/inheritance:r", "/grant:r", *grants], capture_output=True,
-                              timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
+    """Make a private key file readable only by the accounts that should read it (see acl.py). False when that
+    could not be done."""
+    return acl.restrict(path)
 
 
 def _write_atomic(path: Path, data: bytes, mode: int) -> None:
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
     try:
-        if mode == 0o600:
-            restrict_to_owner(Path(tmp))  # before the key is written; os.replace keeps the file's ACL
+        if mode == 0o600 and not restrict_to_owner(Path(tmp)):  # before the key is written; os.replace keeps the ACL
+            log.warning("Could not limit who may read %s; the folder's permissions decide.", path)
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         try:
@@ -257,8 +208,8 @@ def _write_atomic(path: Path, data: bytes, mode: int) -> None:
 
 
 def store(folder: Path, chain: list[x509.Certificate], key) -> None:
-    """Writes the certificate chain and the (unencrypted, PKCS#8) private key for nginx. The key is readable by the
-    owner only where the system allows it (Linux); on Windows the folder's permissions decide (setup-nginx.ps1 sets them)."""
+    """Writes the certificate chain and the (unencrypted, PKCS#8) private key. The key stays readable by the server's
+    account and nginx, and by nobody else where the system allows it (acl.py)."""
     folder.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(folder, 0o700)

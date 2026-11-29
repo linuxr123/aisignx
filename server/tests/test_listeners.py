@@ -129,9 +129,51 @@ def test_the_server_pc_on_plain_http_gets_a_cookie_it_can_keep(configured):
 
 def test_cookie_secure_helper(configured):
     configured.config["SESSION_COOKIE_SECURE"] = True
+    listeners.configure(configured, 5000, 8443)        # restricted plain HTTP
     with configured.test_request_context("/", environ_base={listeners.ENV_KEY: "https"}):
         assert listeners.cookie_secure() is True
     with configured.test_request_context("/", environ_base={listeners.ENV_KEY: "http"}):
-        assert listeners.cookie_secure() is False
+        assert listeners.cookie_secure() is False       # http://localhost on the restricted plain port
+    with configured.test_request_context("/", base_url="https://localhost", environ_base={listeners.ENV_KEY: "http"}):
+        assert listeners.cookie_secure() is True        # a proxy on the plain port made the request HTTPS
     with configured.test_request_context("/"):
-        assert listeners.cookie_secure() is True        # no listener (behind nginx): the setting decides
+        assert listeners.cookie_secure() is True        # no listener (dev server, tests): the setting decides
+
+
+def test_cookie_secure_on_the_plain_listener_without_restricted_http(configured):
+    """nginx, IIS or Caddy in front of cheroot's plain port, no built-in HTTPS: the setting decides."""
+    configured.config["SESSION_COOKIE_SECURE"] = True
+    listeners.configure(configured, 5000, None)
+    with configured.test_request_context("/", environ_base={listeners.ENV_KEY: "http"}):
+        assert listeners.cookie_secure() is True
+    configured.config["SESSION_COOKIE_SECURE"] = False
+    with configured.test_request_context("/", environ_base={listeners.ENV_KEY: "http"}):
+        assert listeners.cookie_secure() is False
+
+
+@pytest.mark.parametrize("https_port", [None, 8443])
+def test_cookies_stay_secure_behind_a_proxy_on_the_plain_port(configured, https_port):
+    """PROXY_HOPS=1 and SECURE_COOKIES=1, nginx on this PC talking plain HTTP to cheroot: Secure session and
+    screen cookies, whether or not the built-in HTTPS port is also on."""
+    from aisignx.player.auth import COOKIE_NAME, set_display_cookie
+    from aisignx.serve import trust_proxies
+
+    @configured.route("/_t/display-cookie")
+    def _display_cookie():
+        from flask import make_response
+        r = make_response("ok")
+        set_display_cookie(r, "x" * 43)
+        return r
+
+    configured.config.update(PROXY_HOPS=1, SESSION_COOKIE_SECURE=True, REMEMBER_COOKIE_SECURE=True)
+    configured.wsgi_app = trust_proxies(configured.wsgi_app, 1)
+    client = _as_listener(configured, "http", https_port=https_port, restricted=bool(https_port))
+    proxied = {"X-Forwarded-For": "192.168.1.30", "X-Forwarded-Proto": "https", "X-Forwarded-Host": "signs.lan"}
+    resp = client.post("/login", data={"username": "admin", "password": "correct-horse-battery"},
+                       headers=proxied, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+    session = _cookie_flags(resp, "session")
+    assert session and "secure" in session
+
+    resp = client.get("/_t/display-cookie", headers=proxied, environ_base={"REMOTE_ADDR": "127.0.0.1"})
+    screen = _cookie_flags(resp, COOKIE_NAME)
+    assert screen and "secure" in screen

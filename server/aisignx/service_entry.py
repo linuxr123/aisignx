@@ -37,12 +37,6 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
-def certificate_names() -> list[str]:
-    """This computer's names and addresses for its own certificate."""
-    from .https.ca import server_names
-    return server_names()
-
-
 def prepare(app, http_port: int | None, https_port: int | None, echo=click.echo) -> None:
     """Steps 2 to 4: database, certificate, setup link."""
     from flask_migrate import upgrade
@@ -54,10 +48,12 @@ def prepare(app, http_port: int | None, https_port: int | None, echo=click.echo)
     with app.app_context():
         upgrade()
         if https_port:
-            ca.prepare(Path(app.config["TLS_DIR"]), certificate_names(), echo=echo)
+            ca.prepare(Path(app.config["TLS_DIR"]), echo=echo)   # names: ca.server_names / required_names
         if setup_required():
             port = https_port or http_port
-            make_and_print_link(port, bool(https_port), [], "service start", echo=echo)
+            # AISIGNX_TLS_NAMES, when set, are the names other PCs use (in Docker the container's own address is no use).
+            hosts = list(app.config.get("TLS_NAMES") or [])
+            make_and_print_link(port, bool(https_port), hosts, "service start", echo=echo)
 
 
 def main(argv: list[str] | None = None, serve=None) -> int:

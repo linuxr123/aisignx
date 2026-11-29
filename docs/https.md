@@ -2,8 +2,15 @@
 
 Use HTTPS when the network is not fully trusted: guest Wi-Fi, shared offices, or anything
 reachable from the internet. AiSignX can serve HTTPS itself ([built-in HTTPS](#built-in-https)), with
-a certificate from its own certificate authority: that is the default for new installs once they set
-an HTTPS port. Or you put a reverse proxy such as nginx in front of it.
+a certificate from its own certificate authority. Or you put a reverse proxy such as nginx in front of it.
+
+**New installs serve HTTPS by default.** `scripts\install-server.ps1` and `scripts/install-server.sh`
+write `AISIGNX_HTTPS_PORT=8443` into the settings file of a new install, open port 8443 in the
+firewall too, and at the end print `https://<this PC's address>:8443/` and the CA's SHA-256
+fingerprint. The setup link they print is an `https://` link on port 8443. An existing install keeps
+the settings file it has, so screens paired over `http://` keep working. `-HttpsPort 0` (Windows) or
+`--https-port 0` (Linux) installs without built-in HTTPS; `-Https` / `--https` uses nginx instead,
+as before. The installers are only tested by static checks and a dry run so far, not on a clean PC.
 
 ## Built-in HTTPS
 
@@ -51,9 +58,15 @@ Everything still works for **the server PC itself** (127.0.0.1, ::1), so the set
   `AISIGNX_LAN_HTTP=full`: the player API is redirected, and a player app does not follow a
   redirect to a certificate it does not trust.
 - **Cookies:** while plain HTTP is restricted, the sign-in, "Keep me signed in" and screen cookies
-  are marked Secure. Answers from the plain HTTP port (in practice only the server PC itself) do not
-  mark the sign-in and screen cookies Secure, because a browser might not keep them over `http://`.
-  With `AISIGNX_LAN_HTTP=full`, `AISIGNX_SECURE_COOKIES` decides, as before.
+  are marked Secure. One exception: an answer on the restricted plain HTTP port to a plain `http://`
+  request (in practice only the server PC itself, at `http://localhost:5000`) does not mark the
+  sign-in and screen cookies Secure, because a browser would not keep them. A proxy in front of the
+  plain port (nginx, IIS or Caddy with `AISIGNX_PROXY_HOPS`) makes the request HTTPS, so its cookies
+  stay Secure. Without restricted plain HTTP (no HTTPS port, or `AISIGNX_LAN_HTTP=full`),
+  `AISIGNX_SECURE_COOKIES` decides on every port, as before.
+- **Setup link:** `flask --app wsgi setup url` prints `https://` links on the HTTPS port while plain
+  HTTP is restricted, since another PC can only reach the wizard there. `--port` or `--https` override
+  that (for nginx in front, say `--https --port 443`).
 
 This is unit tested only (`server/tests/test_listeners.py`); no real screen has used it yet.
 
@@ -68,26 +81,42 @@ Every install makes its **own** CA; nothing is shared between installs or comes 
 | `server.crt` | the HTTPS certificate, then `ca.crt` (the whole chain). ECDSA P-256, about a year (397 days) |
 | `server.key` | its private key |
 
-- **Names:** the computer's host name, host name`.local`, every non-loopback IPv4 address, `localhost`
-  and `127.0.0.1`. Extra names (a DNS name) can be added with **Use this server's CA** on System >
-  HTTPS or `flask --app wsgi https use-ca --name signs.example.lan`; renewals keep them.
+- **Names:** a new certificate has the computer's host name, host name`.local`, every non-loopback
+  IPv4 address, `localhost` and `127.0.0.1`. Extra names (a DNS name) can be added with **Use this
+  server's CA** on System > HTTPS or `flask --app wsgi https use-ca --name signs.example.lan`;
+  renewals keep them (also a renewal for expiry: it keeps the extra addresses too). The CA must be
+  allowed to vouch for the name (see below).
 - **Renewal:** the background jobs check once an hour. The certificate is issued again when fewer
-  than 30 days are left, or when the computer has a name or address that is not in it yet (a new IP
-  address, a new host name). The names it already had are kept (up to 20), so a network adapter that
-  comes and goes does not cause a new certificate every time. The new certificate is used at once,
-  with no restart.
-- **Private keys:** `ca.key` and `server.key` are readable by their owner only: mode 0600 on Linux; on
-  Windows an access list with only the server's account, SYSTEM and Administrators (inheritance off).
+  than 30 days are left, when its key is gone, or when one of the *main* names is not in it: the host
+  name, host name`.local`, the address of the network card that leads to the network (the one with
+  the default route), `localhost` and `127.0.0.1`. Addresses of other adapters (Hyper-V, WSL,
+  Docker, a phone hotspot) never cause a renewal by themselves, since they often change at every
+  start. System > HTTPS lists any address the certificate lacks, with a button to issue it again with
+  them. A renewal keeps the names the certificate already had (up to 20). The new certificate is
+  used at once, with no restart.
+- **Unreadable files:** when `server.crt` or `server.key` is there but `server.crt` cannot be read
+  (permissions, a half-written file), the server logs a warning and leaves both alone. It never
+  overwrites them from the CA: that could destroy a certificate you bought. **Use this server's CA**
+  replaces them on purpose.
+- **Private keys:** `ca.key` and `server.key` must stay readable by the account the server runs as
+  (LOCAL SERVICE on a Windows install) and by nginx, also when an administrator writes them with
+  `flask https self-signed`, `import` or `use-ca`, and by nobody else. On Windows, when the TLS folder
+  is already private (as the installer sets it up), the key keeps the folder's access list. Otherwise
+  inheritance is turned off and only this account, SYSTEM, Administrators, the folder's owner and
+  LOCAL SERVICE get access. On Linux the mode is 0600, and when root writes a key into the service
+  user's folder the file is given to that user. When this fails, the server logs a warning. Unit
+  tested, with the Windows access lists partly mocked.
 - **Not in backups.** Keep a copy of the TLS folder: a new CA means every device must trust the new
   one. When `ca.crt` or `ca.key` is there but does not load, the server stops with a message instead
   of making a new CA.
 - **System > HTTPS** shows the CA's name, its SHA-256 fingerprint (in full, with colons, and a short
   form of the first 16 hex digits), a **Download certificate** button, and one-line commands that
   download `/ca.crt`, check the fingerprint and only then trust it:
-  - Windows, PowerShell as administrator: imports it into `Cert:\LocalMachine\Root` with
-    `Import-Certificate`.
-  - Linux (Debian, Ubuntu, Raspberry Pi OS): `/usr/local/share/ca-certificates/` and
-    `update-ca-certificates`. Fedora and similar use `/etc/pki/ca-trust/source/anchors/` and
+  - Windows, PowerShell as administrator: adds the very certificate it checked to
+    `Cert:\LocalMachine\Root` (through an `X509Store`, never the file a second time).
+  - Linux (Debian, Ubuntu, Raspberry Pi OS): refuses a file with more than one certificate, writes the
+    one certificate again with `openssl x509`, checks that copy and installs only that copy into
+    `/usr/local/share/ca-certificates/`, then runs `update-ca-certificates`. Fedora and similar use `/etc/pki/ca-trust/source/anchors/` and
     `update-ca-trust`.
   The commands use the plain HTTP address, because a PC that does not trust the CA yet cannot open
   the HTTPS one; the fingerprint check is what makes that safe.
@@ -95,25 +124,87 @@ Every install makes its **own** CA; nothing is shared between installs or comes 
 - The CA publishes no revocation list. Browsers and the apps do not mind, but Windows' own `curl.exe`
   refuses the certificate unless you add `--ssl-no-revoke` (Git Bash's curl too: it uses Windows TLS).
 
+#### What the CA may vouch for
+
+The CA is installed **device-wide** on Windows: the Windows set-up script and the command above put it
+in `Cert:\LocalMachine\Root`, so every program on that PC trusts it. On Android the app trusts it for
+itself; the whole tablet trusts it only when the admin ticks that on the QR page (see below). So a CA
+made by this version is limited: it carries a critical *name constraints* extension with DNS names only.
+It can only vouch for
+
+- `localhost`, this computer's host name, and names ending in `.local`, `.lan`, `.home`, `.home.arpa`,
+  `.internal`, `.intranet` or `.corp`;
+- every DNS name in `AISIGNX_TLS_NAMES`, and every domain in `AISIGNX_CA_DOMAINS` (comma-separated;
+  `AISIGNX_CA_DOMAINS=example.com` allows `signs.example.com`), as they are when the CA is made.
+
+**IP addresses are not in the extension.** Electron's TLS library (BoringSSL, so the Windows app and its
+privileged agent) refuses every certificate that has an IP address when its CA has an IP address limit
+of any kind, allowed or excluded ("unsupported name constraint type"). DNS limits work there. So TLS
+clients do not limit the addresses of this CA. The server itself still issues only for private and local
+addresses: `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `127.0.0.0/8`, `169.254.0.0/16`,
+`100.64.0.0/10`, `fc00::/7`, `fe80::/10` and `::1`.
+
+**Who enforces the DNS limit:**
+
+- OpenSSL (Python's `ssl`, most Linux programs): yes.
+- Windows CryptoAPI (Windows' own certificate check, used by PowerShell and .NET): yes.
+- Electron's TLS (BoringSSL), so the Windows app and its privileged agent: yes, with this DNS-only form.
+  Chrome and Edge as browsers have not been checked.
+- The AiSignX apps: the Android app and the Windows app also check the server's certificate against the
+  CA's limits themselves. Unit-tested only.
+- **Android's own certificate check does not.** It ignores the limits of a trusted CA. That is why the
+  Android app keeps the CA to itself by default. On the Android QR page, **Also trust this server in
+  Chrome and other apps on the tablet** installs it for the whole tablet (QR extra
+  `"ca_device_wide": true`). It is off by default. Tick it only for tablets you manage: on such a tablet
+  someone with `ca.key` could fake any site to Chrome and other apps.
+
+`tools/check-ca-compat.py` runs this check again. It makes CAs with different limits and does a real TLS
+handshake with Python's `ssl`, with the Electron runtime in `clients/electron-client/node_modules`, and
+with Windows CryptoAPI (nothing is installed). It was run on the development PC (Windows 11, Electron
+44.10.0, OpenSSL 3.0.16). Android and other Windows versions have not been checked.
+
+So someone who stole `ca.key` could not fake a public DNS name such as `www.example.com` on a PC. They
+could make a certificate for a public IP address; browsers rarely use a bare address for a site. The
+limit is read once, when the CA is first made. Set `AISIGNX_CA_DOMAINS` (and `AISIGNX_TLS_NAMES`) before
+the first start with HTTPS if screens will use a DNS name of your own. Later, the server refuses to issue
+for a name outside the limit (**Use this server's CA** and `https use-ca` say so), and an automatic
+renewal leaves such a name out, with a warning in the log. For a public name, use a bought certificate,
+or delete both CA files to make a new CA (every device must then trust the new one).
+
+If the computer is renamed, its new short host name is outside the limit; `<new name>.local` and its
+addresses still work.
+
+A CA made by an older version has no name constraints. It keeps working as it is, and System > HTTPS
+says so ("May vouch for: any name"). Trust such a CA only on devices you manage.
+
+Unit-tested: Python's `ssl` (OpenSSL) and the `cryptography` path validation refuse a certificate for
+`www.example.com` signed with the CA key, and the Electron runtime accepts this CA with a certificate
+that has an IP address. No real screen has used this CA yet.
+
 **A certificate you already have wins.** When `server.crt` was not issued by this CA (one you bought,
 one from a company CA, or the self-signed one that earlier builds and `https self-signed` make), the
 CA is still made, but that certificate stays in use and is never renewed or replaced by the server.
 System > HTTPS then says "No" under **In use**.
 
-**Screens that pinned a certificate.** Today the Android and Windows apps pin the server's
-certificate itself (its SHA-256), not the CA. So:
+**Screens that pinned a certificate.** Older apps pin the server's certificate itself (its SHA-256), not
+the CA. The Android app 3.0.13 and the Windows app 3.7.0 also learn the CA: from the QR code or set-up
+script (checked against `ca_sha256`), and once paired from the manifest, over the connection they already
+trust ([clients.md](clients.md)). So:
 
 - On an install that already had a certificate, nothing changes: it stays in use, and pinned
   screens keep working.
-- The switch to the CA comes in two steps. First the apps learn the CA (planned: Android 3.0.13 and
-  the Windows app; the server offers the CA over the connection the app already trusts). Then the
-  admin presses **Use this server's CA** (or runs `flask --app wsgi https use-ca`). Do not press it
-  before every screen trusts the CA: a screen that only pinned the old certificate stops connecting
-  until it is paired again or trusts the CA.
-- On a new install, the apps pin the CA-issued certificate. Until the apps learn the CA, that pin
-  breaks when the certificate is renewed (in about 11 months, or when the server gets a new address
-  or name); the screen then asks to accept the new certificate. A fixed IP address or a DHCP
+- The switch to the CA comes in two steps. First update every screen to Android 3.0.13 or Windows 3.7.0
+  (or newer) and let it fetch its manifest once, so it has the CA. Then the admin presses **Use this
+  server's CA** (or runs `flask --app wsgi https use-ca`). Do not press it before every screen trusts the
+  CA: an older app that only pinned the old certificate stops connecting until it is paired again or
+  trusts the CA.
+- On a new install, these apps trust the CA from the start, so a renewed certificate (about every 11
+  months, or when the server gets a new address or name) needs nothing on the screen. An older app pins
+  the certificate and asks to accept the new one after a renewal. A fixed IP address or a DHCP
   reservation avoids the address case.
+- **Use this server's CA** keeps the names you type in the field: they come right after this computer's
+  required names. When the certificate would have more than 20 names, the old extra names are left out
+  first; when the required names and yours alone are more than 20, it refuses.
 
 All of this is unit tested (`server/tests/test_ca.py`, including a live HTTPS listener that picks up a
 renewed certificate), on the development PC only. No real screen or other PC has trusted the CA yet.
@@ -123,8 +214,10 @@ live-update streams, stalled and half-finished TLS handshakes, slow readers, rep
 with Range requests and a certificate change every minute going against one server for 20 minutes or
 more, and checks that new connections are never held up and no threads leak. That was run on the
 development PC (Windows 11, loopback) only, **not yet with real screens or on other hardware**. A client
-that starts a TLS handshake and then goes quiet holds one worker thread for up to 10 seconds; a client
-that connects and sends nothing holds none. If built-in HTTPS gives trouble, go back to plain HTTP with
+that starts a TLS handshake and then goes quiet holds one worker thread for up to 5 seconds; a client
+that connects and sends nothing holds none. One address may have at most 16 handshakes going at once and
+4 more waiting for a slot; at most a quarter of the worker threads may wait in all. Extra connections are
+closed (the server PC itself is not limited). If built-in HTTPS gives trouble, go back to plain HTTP with
 `--server waitress` (exactly the old server) and use nginx below.
 
 ## Quick set-up with nginx (recommended)

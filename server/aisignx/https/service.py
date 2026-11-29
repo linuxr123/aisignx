@@ -67,12 +67,24 @@ def ca_url() -> str:
 def trust_commands(ca_info: dict) -> dict:
     """One-line commands that download the CA, check its fingerprint and trust it (Windows: admin PowerShell)."""
     url, fp = ca_url(), ca_info["fingerprint"]
+    # The very certificate object whose fingerprint was checked goes into the store (never the file again: a file
+    # can hold more than one certificate).
     windows = (f"$f=\"$env:TEMP\\aisignx-ca.crt\"; Invoke-WebRequest {url} -UseBasicParsing -OutFile $f; "
-               f"if ((New-Object Security.Cryptography.X509Certificates.X509Certificate2 $f).GetCertHashString('SHA256') -eq '{fp}') "
-               "{ Import-Certificate -FilePath $f -CertStoreLocation Cert:\\LocalMachine\\Root } else { 'Wrong fingerprint: not installed' }")
-    linux = (f"curl -fsS {url} -o /tmp/aisignx-ca.crt && "
-             f"[ \"$(openssl x509 -in /tmp/aisignx-ca.crt -noout -fingerprint -sha256 | cut -d= -f2)\" = \"{ca_info['fingerprint_text']}\" ] && "
-             "sudo cp /tmp/aisignx-ca.crt /usr/local/share/ca-certificates/aisignx-ca.crt && sudo update-ca-certificates")
+               "$c=New-Object Security.Cryptography.X509Certificates.X509Certificate2 $f; "
+               f"if ($c.GetCertHashString('SHA256') -eq '{fp}') "
+               "{ $s=New-Object Security.Cryptography.X509Certificates.X509Store 'Root','LocalMachine'; "
+               "$s.Open('ReadWrite'); try { $s.Add($c); 'Installed in Cert:\\LocalMachine\\Root' } finally { $s.Close() } } "
+               "else { 'Wrong fingerprint: not installed' }")
+    # A private folder from mktemp -d (no fixed /tmp name another user could swap). A file with more than one
+    # certificate is refused; openssl writes the one certificate again ($d/one.crt), and that exact file is checked
+    # and installed, so nothing unchecked can ride along.
+    linux = (f"d=$(mktemp -d) && curl -fsS {url} -o \"$d/ca.crt\" && "
+             "[ \"$(grep -c 'BEGIN CERTIFICATE' \"$d/ca.crt\")\" = 1 ] && "
+             "openssl x509 -in \"$d/ca.crt\" -out \"$d/one.crt\" && "
+             f"[ \"$(openssl x509 -in \"$d/one.crt\" -noout -fingerprint -sha256 | cut -d= -f2)\" = \"{ca_info['fingerprint_text']}\" ] && "
+             "sudo install -m 644 \"$d/one.crt\" /usr/local/share/ca-certificates/aisignx-ca.crt && sudo update-ca-certificates "
+             "|| echo 'Not installed: the download failed, or it is not exactly one certificate with that fingerprint.'; "
+             "rm -rf \"$d\"")
     return {"url": url, "windows": windows, "linux": linux}
 
 

@@ -184,6 +184,14 @@ def manifest_version(body: dict) -> str:
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def ca_fields() -> dict:
+    """{"ca_pem", "ca_sha256"} when this server has its own CA, else {}."""
+    from ..provision.trust import ca_material
+
+    found = ca_material()
+    return {"ca_pem": found["pem"], "ca_sha256": found["sha256"]} if found else {}
+
+
 def build_manifest(display: Display, now: datetime | None = None, ctx=None) -> dict:
     """Build the manifest for one display. Needs a request context (for url_for).
 
@@ -214,6 +222,9 @@ def build_manifest(display: Display, now: datetime | None = None, ctx=None) -> d
         "emergency": _emergency_entry(res),
         "settings": settings_payload(display),
     }
+    # This server's own CA, for apps that pinned a certificate: they learn it over the connection they already trust
+    # and move to the CA (provision/trust.py, step 8c). Public data; the key never leaves the server.
+    body.update(ca_fields())
     if synced and items:
         # Synchronized playback: every screen of the group works out the current slide from the
         # shared server clock and the item durations, so no chatter is needed (static/player/

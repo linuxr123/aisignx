@@ -16,13 +16,16 @@ the server's certificate authority:
 
 Only GET and HEAD. Everything else is redirected (307) to the same path on the HTTPS port of the
 same host. Loopback gets everything: the setup wizard on the server PC opens http://localhost:5000.
+So does HTTPS that a trusted proxy passes on (PROXY_HOPS > 0, the peer in TRUSTED_PROXIES and
+X-Forwarded-Proto https): Caddy in docker-compose talks plain HTTP to port 5000 (_proxy_check).
 The check uses the TCP peer, before trust_proxies reads any X-Forwarded-For header.
 
 Without an HTTPS port, or with AISIGNX_LAN_HTTP=full, plain HTTP serves everything, as before.
 
 Cookies: with restricted HTTP the session, remember-me and screen cookies are Secure. A response
-from the plain listener (only the server PC itself gets app pages there) never marks its session
-or screen cookie Secure, since a browser would not keep it.
+from the restricted plain listener to a plain http:// request (only the server PC itself gets app
+pages there) does not mark its session or screen cookie Secure, since a browser would not keep it.
+Everywhere else AISIGNX_SECURE_COOKIES decides, also behind a proxy on the plain port (cookie_secure).
 """
 from __future__ import annotations
 
@@ -73,10 +76,12 @@ def tag(wsgi_app, role: str, https_port: int | None = None, restricted: bool = F
     if role not in ("http", "https"):
         raise ValueError(role)
     limit = restricted and role == "http" and bool(https_port)
+    proxied_https = _proxy_check(wsgi_app) if limit else None
 
     def app(environ, start_response):
         environ[ENV_KEY] = role
         if limit and not is_loopback(environ.get("REMOTE_ADDR")) \
+                and not (proxied_https and proxied_https(environ)) \
                 and not open_on_plain_http(environ.get("REQUEST_METHOD", "GET"), environ.get("PATH_INFO", "")):
             location = https_url(environ, https_port)
             body = f"This page is served over HTTPS: {location}\n".encode("utf-8", "replace")
@@ -87,6 +92,29 @@ def tag(wsgi_app, role: str, https_port: int | None = None, restricted: bool = F
         return wsgi_app(environ, start_response)
 
     return app
+
+
+def _proxy_check(wsgi_app):
+    """A test for "this request is HTTPS that a trusted proxy (Caddy, nginx) passed on to the plain port", or None
+    when the app trusts no proxy (PROXY_HOPS 0). Such a request was already encrypted up to the proxy, so restricted
+    HTTP lets it through instead of redirecting it to the built-in HTTPS port. The same rule as serve.trust_proxies:
+    the TCP peer must be one of TRUSTED_PROXIES, and X-Forwarded-Proto (the value ProxyFix uses) must say https."""
+    config = getattr(wsgi_app, "config", None) or {}
+    hops = int(config.get("PROXY_HOPS") or 0)
+    if hops <= 0:
+        return None
+    from .serve import _peer_ip, parse_trusted
+
+    networks = parse_trusted(config.get("TRUSTED_PROXIES"))
+
+    def check(environ) -> bool:
+        ip = _peer_ip(environ.get("REMOTE_ADDR"))
+        if networks is not None and (ip is None or not any(ip in net for net in networks)):
+            return False
+        protos = [p.strip().lower() for p in (environ.get("HTTP_X_FORWARDED_PROTO") or "").split(",") if p.strip()]
+        return len(protos) >= hops and protos[-hops] == "https"   # the value ProxyFix will use (x_proto=hops)
+
+    return check
 
 
 def configure(app, http_port: int | None, https_port: int | None) -> bool:
@@ -107,9 +135,17 @@ def current() -> str | None:
 
 
 def cookie_secure(app=None) -> bool:
-    """Should this response mark the session and screen cookies Secure?"""
+    """Should this response mark the session and screen cookies Secure?
+
+    SESSION_COOKIE_SECURE decides, with one exception: while plain HTTP is restricted (configure() then
+    turned Secure on by itself), an answer on the plain listener to a request that is not HTTPS (in
+    practice the server PC itself, at http://localhost) drops Secure, or the browser would not keep the
+    cookie. A proxy in front of the plain listener (nginx, IIS, Caddy with PROXY_HOPS) makes the
+    request HTTPS (request.is_secure), so its cookies stay Secure. Without restricted HTTP, the
+    setting decides on every listener (AISIGNX_SECURE_COOKIES behind a proxy)."""
     app = app or current_app
-    if current() == "http":
+    if current() == "http" and (app.config.get("LISTENERS") or {}).get("restricted_http") \
+            and not (has_request_context() and request.is_secure):
         return False
     return bool(app.config.get("SESSION_COOKIE_SECURE"))
 

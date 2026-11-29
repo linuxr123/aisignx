@@ -247,8 +247,12 @@ def heartbeat():
     )
     db.session.commit()
     # `commands`: how many device-agent commands wait for this display (it then GETs /commands).
+    # ca_pem / ca_sha256: this server's CA, so a paired app that pinned a certificate can move to it (step 8c).
+    from .manifest import ca_fields
+
     return jsonify(server_time_ms=int(time.time() * 1000), manifest_version=version,
-                   heartbeat_s=_heartbeat_s(), commands=agent.pending_count(g.display.id, exclude=agent.hidden_from_player(g.display)))
+                   heartbeat_s=_heartbeat_s(), commands=agent.pending_count(g.display.id, exclude=agent.hidden_from_player(g.display)),
+                   **ca_fields())
 
 
 # --- device agent commands (docs/device-agent-design.md) ----------------------------------------

@@ -16,7 +16,7 @@ from ..downloads.routes import downloads_dir
 from ..downloads.service import latest_download
 from ..extensions import db
 from ..models import Download, Playlist
-from . import bp, service, winscript
+from . import bp, service, trust, winscript
 
 SECRET_TTL_S = 2 * 3600          # the script is run soon after it is made; both codes burn on first use anyway
 RUN_LABELS = {"app": "Application", "autostart": "Application with auto-start", "shell": "Shell (takes over the PC)"}
@@ -57,14 +57,15 @@ def _problem(files: dict) -> str | None:
     return None
 
 
-def _link(row: Download) -> dict:
-    return {"url": request_base() + url_for("provision.file", token=service.apk_token(row.id)), "sha256": row.sha256}
+def _link(base: str, row: Download) -> dict:
+    return {"url": base + url_for("provision.file", token=service.apk_token(row.id)), "sha256": row.sha256}
 
 
 def request_base() -> str:
+    """The HTTPS address when the server has one (the script installs the CA first), else the one in use now."""
     from .routes import _base_url
 
-    return _base_url()
+    return trust.https_base() or _base_url()
 
 
 @bp.route("/windows", methods=["GET", "POST"])
@@ -85,8 +86,13 @@ def windows():
         base = service.clean_base_url(form.server_url.data)
         if base is None:
             flash("Enter the server address like http://192.168.1.50:5000 or https://signs.example.com", "danger")
+        elif trust.uncovered(base):         # the PC could never connect: no script until the certificate names it
+            return _render(form, files, problem, thumbprint, base), 409
         else:
             http = base.startswith("http://")
+            ca_sha, ca_url = trust.for_base(base)
+            if not ca_url:
+                ca_sha = None       # no plain-HTTP port to fetch it from: the PC must trust the certificate already
             display, secret = pairing.preapprove(form.name.data, form.playlist.data or None, SECRET_TTL_S)
             display.pending_run_as = form.run_as.data if form.run_as.data in RUN_MODES else "autostart"
             display.agent_allow_reboot = bool(form.allow_reboot.data)
@@ -98,10 +104,11 @@ def windows():
                 text = winscript.build(
                     server=base, name=form.name.data, run_text=RUN_LABELS.get(form.run_as.data, "Application"),
                     kiosk_user=form.kiosk_user.data.strip(),
-                    player=_link(files["player"]),
-                    cert=_link(files["cert"]), thumbprint=thumbprint, pair_secret=secret,
+                    player=_link(base, files["player"]),
+                    cert=_link(base, files["cert"]), thumbprint=thumbprint, pair_secret=secret,
                     allow_reboot=display.agent_allow_reboot, allow_startup=display.agent_allow_startup,
-                    allow_update=display.agent_allow_update, allow_autologin=bool(form.allow_autologin.data) and not http)
+                    allow_update=display.agent_allow_update, allow_autologin=bool(form.allow_autologin.data) and not http,
+                    ca_sha256=ca_sha, ca_url=ca_url, ca_limited=trust.ca_limited())
             except ValueError:
                 db.session.rollback()
                 flash("Could not make the script from those values. Check the account name and the address.", "danger")
@@ -117,7 +124,13 @@ def windows():
                 resp.headers["Cache-Control"] = "no-store"
                 resp.headers["X-Content-Type-Options"] = "nosniff"
                 return resp
-    return render_template("provision/windows.html", form=form, files=files, problem=problem, thumbprint=thumbprint)
+    return _render(form, files, problem, thumbprint)
+
+
+def _render(form, files, problem, thumbprint, typed=None):
+    return render_template("provision/windows.html", form=form, files=files, problem=problem, thumbprint=thumbprint,
+                           ca_sha256=trust.ca_sha256(), trust_notice=trust.notice(request_base()),
+                           uncovered=trust.uncovered(typed or request_base()))
 
 
 @bp.route("/file/<token>")

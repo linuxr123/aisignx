@@ -1,0 +1,16 @@
+{# A blocking warning: the HTTPS certificate does not name the address devices would be given. #}
+{% if uncovered %}
+<div class="alert alert-danger" style="max-width: 52rem" id="cert-uncovered">
+  <p class="mb-2">The HTTPS certificate does not name <code>{{ uncovered.host }}</code>, so a device given this address could not connect. Nothing is made until this is fixed.</p>
+  {% if uncovered.fixable %}
+  <form method="post" action="{{ url_for('https.use_ca') }}" class="mb-0">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="names" value="{{ uncovered.host }}">
+    <input type="hidden" name="next" value="{{ request.path }}">
+    <button class="btn btn-sm btn-outline-danger" type="submit" onclick="return confirm('Issue the certificate again with this address? Screens that pinned the current certificate stop connecting until they trust the CA.')">Issue again with these addresses</button>
+  </form>
+  {% else %}
+  <p class="mb-0">This server's CA may only vouch for local names and private addresses. Use the server's LAN address or a local name (such as <code>.lan</code> or <code>.local</code>), set <code>AISIGNX_CA_DOMAINS</code> before the CA is first made, or use a bought certificate. See <a href="{{ url_for('https.index') }}">System &gt; HTTPS</a>.</p>
+  {% endif %}
+</div>
+{% endif %}

@@ -26,3 +26,8 @@ class Download(db.Model):
     uploaded_by = db.Column(db.String(64), nullable=True)
     created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)
     download_count = db.Column(db.Integer, nullable=False, default=0)
+    # A public HTTPS copy of the same file (a GitHub release asset), for devices that do not trust this server yet:
+    # the Android QR code and the install link point there. Stored only after the server downloaded it and found the
+    # same size and SHA-256 (downloads/mirror.py).
+    public_url = db.Column(db.String(500), nullable=True)
+    public_url_checked_at = db.Column(db.DateTime(timezone=True), nullable=True)

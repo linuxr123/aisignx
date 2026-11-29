@@ -13,14 +13,20 @@
   <p class="text-secondary">It becomes a signage screen for this server (<code>{{ base }}</code>). The device keeps working as it does now.</p>
   <div class="card mb-3"><div class="card-body">
     <h2 class="h6">1. Download and install the app</h2>
-    <a class="btn btn-primary btn-lg w-100" href="{{ apk }}">Download the app ({{ download.version or "latest" }})</a>
-    <p class="small text-secondary mt-2 mb-0">Android asks once to allow installs from this browser: allow it, open the file, press Install.</p>
+    {% if apk %}
+    <a class="btn btn-primary btn-lg w-100" href="{{ apk }}" rel="noopener noreferrer">Download the app ({{ download.version or "latest" }})</a>
+    <p class="small text-secondary mt-2 mb-0">Android asks once to allow installs from this browser: allow it, open the file, press Install.
+      {% if plain %}The app comes from this server over plain HTTP (this site has no internet).{% else %}The app comes from a public HTTPS address; the administrator checked that it is the same file.{% endif %}</p>
+    {% else %}
+    <div class="alert alert-warning mb-0">The app is not offered here: the administrator has not added a public HTTPS copy of it. Ask them to make a new code.</div>
+    {% endif %}
   </div></div>
   {% include "provision/_warnings.html" %}
   <div class="card mb-3"><div class="card-body">
     <h2 class="h6">2. Open it, already paired</h2>
     <a class="btn btn-success btn-lg w-100" href="{{ open_link }}">Open AiSignX and pair</a>
     <p class="small text-secondary mt-2 mb-0">The app asks you to confirm before it connects to this server. If nothing happens, install the app first (step 1).</p>
+    {% if ca %}<p class="small text-secondary mt-2 mb-0">The button also gives the app this server's certificate fingerprint (<code>{{ ca.short }}</code>), so it trusts this server and nothing else.</p>{% endif %}
   </div></div>
 </main>
 </body>

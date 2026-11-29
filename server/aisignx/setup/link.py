@@ -80,12 +80,9 @@ def lan_ipv4() -> list[str]:
         found += [info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
     except OSError:
         pass
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-            s.connect(("10.255.255.255", 1))  # no packet is sent; it only picks the outgoing interface
-            found.insert(0, s.getsockname()[0])
-    except OSError:
-        pass
+    first = outgoing_ipv4()
+    if first:
+        found.insert(0, first)
     out = []
     for addr in found:
         try:
@@ -95,6 +92,19 @@ def lan_ipv4() -> list[str]:
         if not (ip.is_loopback or ip.is_link_local or ip.is_unspecified) and addr not in out:
             out.append(addr)
     return out
+
+
+def outgoing_ipv4() -> str | None:
+    """The IPv4 address of the interface that leads to the network (the default route), or None. Virtual adapters
+    (Hyper-V, WSL, Docker, a phone hotspot) are normally not that interface."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 1))  # no packet is sent; it only picks the outgoing interface
+            addr = s.getsockname()[0]
+        ip = ipaddress.IPv4Address(addr)
+    except (OSError, ValueError):
+        return None
+    return None if ip.is_loopback or ip.is_link_local or ip.is_unspecified else addr
 
 
 def links(token: str, hosts: list[str], port: int, https: bool) -> list[str]:

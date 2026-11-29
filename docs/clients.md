@@ -53,17 +53,50 @@ makes Windows SmartScreen ask for confirmation (**More info > Run anyway**).
 
 **Android phone or TV box that is already set up:** on **Downloads**, press **Set up an Android
 tablet as a kiosk (QR code)**. The bottom card, **Phones that are already set up, and Android TV
-boxes**, makes an install link. Press **Make an install link**. You get a short address such as
-`192.168.1.19:5000/get/K7M2Q9XD` and a QR code. The code is 8 characters, not case sensitive, and
+boxes**, makes an install link. Press **Make an install link**. You get an address such as
+`https://192.168.1.19:8443/get/K7M2Q9XD` (and a short plain-HTTP form, `192.168.1.19:5000/get/K7M2Q9XD`, to
+type with a remote) and a QR code. The code is 8 characters, not case sensitive, and
 the link works for 7 days; making a new link replaces the old one. The page at `/get/<code>`
-needs no login. It offers the newest Android app on the Downloads page, shows the server
-address and tells the person to pair the screen in the admin. It cannot pair anything itself.
+needs no login. It offers the newest Android app from its public HTTPS copy (see
+[downloads.md](downloads.md#public-https-copy-of-the-android-app)), shows the server's HTTPS
+address and the CA fingerprint, and tells the person to pair the screen in the admin. It cannot pair
+anything itself.
 A phone scans the code with the camera; on a TV box type the address, see
 [android-tv.md](android-tv.md).
 
 **Android tablet you can wipe:** the factory-reset QR route installs the app, makes it Device
 Owner and pairs it without typing anything: [android-kiosk.md](android-kiosk.md). The QR code
-carries the pairing secret, the app checksum and the server's command key.
+carries the pairing secret, the app checksum, the server's command key, its HTTPS address and the
+fingerprint of its certificate authority (`ca_sha256`).
+
+**How the apps learn the server's CA** (server side, Android app 3.0.13 and Windows app 3.7.0):
+
+- Every place that hands a device the server address also hands it `ca_sha256`: the SHA-256 of the CA
+  certificate's DER bytes, 64 lower-case hex characters. The app downloads `/ca.crt` and keeps it only
+  when the fingerprint matches. It tries `<server address>/ca.crt` first, then
+  `http://<same host>:5000/ca.crt`.
+- The server also sends `ca_url` (Android QR extras, `ca_url` in the `aisignx://pair` link, the TV
+  script's `com.aisignx.player.CA_URL`). The apps do not use it; they try the two addresses above.
+- Windows set-up script: it downloads `/ca.crt`, checks the fingerprint, adds it to
+  `Cert:\LocalMachine\Root`, then uses `https://` for everything else. It writes `caSha256` next to
+  `server` in `C:\ProgramData\AiSignX\setup.json`, which the player reads on its first start.
+- Paired apps: the server puts `ca_pem` and `ca_sha256` in the manifest and in the heartbeat answer. The
+  apps read them from their own manifest request only (not from the heartbeat), over the connection they
+  already trust, so a screen that pinned a certificate can move to the CA.
+- An address that the built-in HTTPS does not serve (Caddy or nginx with its own certificate) gets no
+  fingerprint. An address that the HTTPS certificate does not name gets no code or script at all: the
+  set-up page shows **Issue again with these addresses** first.
+- **Windows: device-wide, limited to local DNS names.** The Windows script installs the CA for the whole PC
+  (every program and every site). A CA made by this version may only vouch for local DNS names (name
+  constraints, see [https.md](https.md#what-the-ca-may-vouch-for)); Windows, OpenSSL and Electron enforce
+  that. IP addresses are not limited by TLS clients (Electron refuses such a limit); the server issues only
+  for private ones. A CA made by an older version has no limit at all.
+- **Android: the app only, unless the admin opts in.** Android's own certificate check ignores a CA's
+  limits, so by default only the AiSignX app trusts the CA (and checks the limits itself). On the Android
+  QR page, **Also trust this server in Chrome and other apps on the tablet** adds `"ca_device_wide": true`
+  to the QR extras, and the Device Owner app installs the CA for the whole tablet. Off by default.
+
+This is unit-tested only (server, and the apps' own unit tests). No device has used it yet.
 
 **Android by hand:** install the APK, for example with `adb install -r app-release.apk`, or copy
 it to the device and allow installs from that source. A signed release build is needed for

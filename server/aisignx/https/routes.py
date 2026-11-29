@@ -19,7 +19,8 @@ def _page(**extra):
     ctx = {"info": info, "state": state, "notices": service.notices(info, state), "form": Csrf(),
            "names": service.suggested_names(info), "fingerprint": certs.fingerprint_text(info["fingerprint"]) if info else "",
            "folder": service.tls_dir(), "ca": ca_info, "ca_issued": service.issued_by_ca(),
-           "trust": service.trust_commands(ca_info) if ca_info else None}
+           "trust": service.trust_commands(ca_info) if ca_info else None,
+           "missing": ca.missing_names(service.tls_dir()) if ca_info else []}
     ctx.update(extra)
     return render_template("https/index.html", **ctx)
 
@@ -47,8 +48,8 @@ def use_ca():
         abort(400)
     try:
         extra = certs.clean_names(request.form.get("names", "")) if (request.form.get("names") or "").strip() else []
-        names = ca.server_names()
-        ca.ensure_server_certificate(service.tls_dir(), names + [n for n in extra if n not in names], replace=True)
+        ca.check_names(service.tls_dir(), extra)
+        ca.ensure_server_certificate(service.tls_dir(), ca.names_for_reissue(service.tls_dir(), extra), replace=True)
     except certs.CertError as e:
         flash(str(e), "danger")
         return _page(), 400
@@ -57,7 +58,9 @@ def use_ca():
     audit.record("https.use_ca", detail={"names": info["names"]})
     db.session.commit()
     flash("The HTTPS certificate is now issued by this server's CA. Screens that pinned the old certificate must trust the CA.", "success")
-    return redirect(url_for("https.index"))
+    back = request.form.get("next")
+    # Only back to the set-up pages that offer this button (never an address from the form).
+    return redirect(back if back in (url_for("provision.android"), url_for("provision.windows")) else url_for("https.index"))
 
 
 def _reload() -> None:

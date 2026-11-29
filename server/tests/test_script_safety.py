@@ -5,6 +5,7 @@ The server runs as LOCAL SERVICE. Nothing that runs as SYSTEM or as an administr
 change, take Python start-up settings from a file it can change, or follow a link it planted. These tests read the
 scripts as text; they do not run them (that needs administrator rights and changes the system).
 """
+import os
 import re
 import shutil
 import subprocess
@@ -227,3 +228,90 @@ def test_scripts_parse_without_errors(path):
     r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", cmd],
                        capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, (path.name, r.stdout, r.stderr)
+
+
+# --- Built-in HTTPS by default for new installs (owner's decision) -------------------------------------------------------
+
+def test_windows_new_installs_serve_https_on_8443_and_upgrades_keep_their_settings():
+    assert "[int]$HttpsPort = 8443" in INSTALL
+    assert "if ($Https) { $HttpsPort = 0 }" in INSTALL               # -Https: nginx serves HTTPS, not a second listener
+    write = _between(INSTALL, "Do-It 'write the settings file if it does not exist' {", '"@ | Set-Content -Path $EnvFile')
+    assert "if (-not (Test-Path $EnvFile)) {" in write                 # only a new settings file gets the port
+    assert "AISIGNX_HTTPS_PORT=$HttpsPort" in write and "$httpsLines" in write
+    assert "Set-EnvLine 'AISIGNX_HTTPS_PORT'" not in INSTALL and 'Set-EnvLine "AISIGNX_HTTPS_PORT"' not in INSTALL
+    # The server takes the port from the settings file (serve reads AISIGNX_HTTPS_PORT), so an upgrade keeps its own.
+    assert "--app wsgi serve --host 0.0.0.0 --port $Port *>>" in INSTALL
+    assert "$TlsDir = Join-Path $DataDir 'tls'" in INSTALL
+
+
+def test_windows_firewall_and_final_message_cover_the_https_port():
+    assert "$builtinHttps = Get-BuiltinHttpsPort" in INSTALL
+    assert "$fwPorts = @($Port) + @($builtinHttps | Where-Object { $_ })" in INSTALL
+    assert "-LocalPort ($fwPorts | ForEach-Object { \"$_\" })" in INSTALL
+    show = _between(INSTALL, "function Show-HttpsAddress", "function Show-SetupLink {")
+    assert 'Ok "Open https://$(Get-MainIPv4)$suffix/' in show
+    assert "GetCertHashString('SHA256')" in show and "CA SHA-256 fingerprint" in show
+    assert "if ($builtinHttps -and -not $Https) { Show-HttpsAddress $builtinHttps }" in INSTALL
+
+
+def test_windows_setup_links_use_the_https_port_when_plain_http_is_restricted():
+    args = _between(INSTALL, "function Get-SetupLinkArgs {", "function Get-MainIPv4 {")
+    assert "$hp = Get-BuiltinHttpsPort" in args
+    assert "if ($hp -and (Get-EnvValue 'AISIGNX_LAN_HTTP') -ne 'full') { return @('--https', '--port', \"$hp\") }" in args
+    assert args.index("$NginxConf") < args.index("Get-BuiltinHttpsPort")   # nginx in front wins
+    gen = _between(INSTALL, 'Do-It "write $SetupLink', '"@ | Set-Content -Path $SetupLink')
+    assert "`$env:AISIGNX_HTTPS_PORT -match '^\\d{1,5}$'" in gen and "`$env:AISIGNX_LAN_HTTP -ne 'full'" in gen
+    assert gen.index("AISIGNX_HTTPS_PORT") < gen.index("Test-Path -LiteralPath '$NginxConf'")
+
+
+def test_linux_new_installs_serve_https_on_8443_and_upgrades_keep_their_settings():
+    code = INSTALL_SH
+    assert "HTTPS_PORT=8443" in code and "--https-port) HTTPS_PORT=" in code
+    assert "[[ $HTTPS -eq 1 ]] && HTTPS_PORT=0" in code
+    write = _between(code, 'if [[ ! -f "$ENV_FILE" ]]; then', 'ok "Kept your existing settings"')
+    assert '"AISIGNX_HTTPS_PORT=$HTTPS_PORT"' in write
+    assert 'BUILTIN_HTTPS="$(env_value AISIGNX_HTTPS_PORT)"' in code    # the file decides, new or kept
+    assert 'FW_PORTS=("$PORT"); (( BUILTIN_HTTPS > 0 )) && FW_PORTS+=("$BUILTIN_HTTPS")' in code
+    assert 'ufw allow "$p/tcp"' in code and '--add-port="$p/tcp"' in code
+    body = _between(code, "cat <<'EOF'\nset -euo pipefail", "\nEOF\n")
+    assert 'AISIGNX_HTTPS_PORT=*) builtin="${v#*=}"' in body and 'link=(--https --port "$builtin")' in body
+    assert body.index("AISIGNX_HTTPS_PORT") < body.index('if [[ -f "$NGINX_CONF" ]]')   # nginx in front wins
+    done = _between(code, 'step "Done"', 'if [[ "$HTTPS" == 1 ]]; then')
+    assert "Open https://" in done and "CA SHA-256 fingerprint" in done and "python\" -I -c" in done
+
+
+def _bash() -> str | None:
+    """A real bash: on PATH unless it is the WSL launcher, else Git for Windows' own."""
+    found = shutil.which("bash")
+    if found and "system32" not in found.lower():
+        return found
+    git = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe"
+    return str(git) if git.is_file() else None
+
+
+@pytest.mark.skipif(not _bash(), reason="needs bash (not the WSL launcher)")
+@pytest.mark.parametrize("https_port, expect", [("8443", "AISIGNX_HTTPS_PORT=8443"), ("0", "# AISIGNX_SECURE_COOKIES=1")])
+def test_linux_settings_file_for_a_new_install(tmp_path, https_port, expect):
+    """Runs the settings-file step of install-server.sh on its own (no root, nothing installed)."""
+    code = INSTALL_SH
+    start = code.index('if [[ ! -f "$ENV_FILE" ]]; then')
+    frag = code[start:code.index("\nfi\n", start) + 4]
+    script = tmp_path / "frag.sh"
+    script.write_bytes(('ok(){ :; }\nset -euo pipefail\n' + frag).encode())
+    env_file = tmp_path / "aisignx.env"
+    run = lambda: subprocess.run([_bash(), script.name], cwd=tmp_path, capture_output=True, timeout=60,
+                                 env={"ENV_FILE": env_file.name, "DATA": "/var/lib/aisignx", "LOG_DIR": "/l",
+                                      "LABEL": "x", "PORT": "5000", "HTTPS_PORT": https_port, "PATH": "/usr/bin:/bin"})
+    assert run().returncode == 0
+    text = env_file.read_text()
+    assert expect in text and ("AISIGNX_HTTPS_PORT" in text) == (https_port != "0")
+    env_file.write_text("AISIGNX_INSTANCE_DIR=/x\n")                 # an existing install: kept as it is
+    assert run().returncode == 0 and env_file.read_text() == "AISIGNX_INSTANCE_DIR=/x\n"
+
+
+def test_linux_install_script_parses():
+    bash = _bash()
+    if not bash:
+        pytest.skip("needs bash (not the WSL launcher)")
+    r = subprocess.run([bash, "-n", str(SCRIPTS / "install-server.sh")], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr

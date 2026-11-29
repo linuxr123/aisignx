@@ -15,5 +15,13 @@ class UploadForm(FlaskForm):
     notes = StringField("Notes", validators=[Optional(), Length(max=400)])
 
 
+class MirrorForm(FlaskForm):
+    public_url = StringField("Public HTTPS address", validators=[Optional(), Length(max=500)])
+
+
+class MirrorHostsForm(FlaskForm):
+    hosts = StringField("Allowed hosts for public addresses", validators=[Optional(), Length(max=1000)])
+
+
 class ActionForm(FlaskForm):
     """Empty form: CSRF only (delete)."""

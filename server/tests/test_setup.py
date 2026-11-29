@@ -202,6 +202,22 @@ def test_setup_url_https_and_host(app, instance):
     assert result.output.count("/setup/?token=") == 1
 
 
+@pytest.mark.parametrize("cfg, args, expected", [
+    ({}, [], r"http://192\.168\.1\.20:5000/"),                                           # no HTTPS port
+    ({"HTTPS_PORT": 8443}, [], r"https://192\.168\.1\.20:8443/"),                        # built-in HTTPS, restricted
+    ({"HTTPS_PORT": 8443, "LAN_HTTP": "full"}, [], r"http://192\.168\.1\.20:5000/"),     # screens may use plain HTTP
+    ({"HTTPS_PORT": 8443}, ["--port", "5000"], r"http://192\.168\.1\.20:5000/"),         # --port wins
+    ({"HTTPS_PORT": 8443}, ["--https", "--port", "443"], r"https://192\.168\.1\.20/"),   # nginx in front
+    ({"HTTP_PORT": 8080}, [], r"http://192\.168\.1\.20:8080/"),
+])
+def test_setup_url_follows_built_in_https(app, instance, monkeypatch, cfg, args, expected):
+    monkeypatch.setattr(link, "lan_ipv4", lambda: ["192.168.1.20"])
+    app.config.update(cfg)
+    result = app.test_cli_runner().invoke(args=["setup", "url", *args])
+    assert result.exit_code == 0, result.output
+    assert re.search(r"^  " + expected + r"setup/\?token=\S+$", result.output, re.M), result.output
+
+
 def test_setup_url_refuses_after_setup(app, instance):
     (instance / link.FILE_NAME).write_text("{}")
     make_user(app, "admin", "admin")
@@ -214,8 +230,12 @@ def test_setup_url_refuses_after_setup(app, instance):
 
 
 def test_docker_entrypoint_prints_the_setup_link():
+    # The container runs the service start (migrations, certificate, setup link while needed, then serve):
+    # test_docker.test_service_entry_prints_setup_links_for_the_tls_names checks the link step.
     text = (ROOT / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
-    upgrade = text.index("flask --app wsgi db upgrade")
-    link_cmd = text.index("flask --app wsgi setup url --if-needed")
-    serve = text.index("exec flask --app wsgi serve")
-    assert upgrade < link_cmd < serve
+    assert "exec python -m aisignx.service_entry" in text
+    import inspect
+
+    from aisignx import service_entry
+    src = inspect.getsource(service_entry.prepare)
+    assert src.index("upgrade()") < src.index("ca.prepare(") < src.index("make_and_print_link(port")

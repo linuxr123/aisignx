@@ -14,6 +14,8 @@ SCRIPT_NAME = "Install-AiSignX-on-Android-TV.ps1"
 SETUP_ACTIVITY = "com.aisignx.player.ui.SetupActivity"
 ADMIN_RECEIVER = "com.aisignx.player.AisignxDeviceAdminReceiver"
 EXTRA_SERVER = "com.aisignx.player.SERVER"
+EXTRA_CA_SHA256 = "com.aisignx.player.CA_SHA256"   # the app side reads these two (step 8c)
+EXTRA_CA_URL = "com.aisignx.player.CA_URL"
 _SAFE = re.compile(r"^[A-Za-z0-9:/._~?&=%+#@\[\]-]{1,600}$")
 _PACKAGES = ("com.aisignx.player", "com.aisignx.player.debug")
 
@@ -61,6 +63,9 @@ $Package  = @@PACKAGE@@
 $Activity = @@ACTIVITY@@
 $Receiver = @@RECEIVER@@
 $ExtraKey = @@EXTRA@@
+# This server's CA: the app downloads it from $CaUrl and trusts it only when its SHA-256 is $CaSha (empty: none).
+$CaSha    = @@CA_SHA@@
+$CaUrl    = @@CA_URL@@
 $ToolsUrl = 'https://dl.google.com/android/repository/platform-tools-latest-windows.zip'
 
 function Step($t) { Write-Host ''; Write-Host "==> $t" -ForegroundColor Cyan }
@@ -136,7 +141,10 @@ if ($DeviceOwner) {
 
 # --- start it with the server filled in ----------------------------------------------------------------------------
 Step 'Opening the app with your server address'
-Adb -s $Serial shell am start -n "$Package/$Activity" --es $ExtraKey $Server | Out-Null
+$extras = @('--es', $ExtraKey, $Server)
+if ($CaSha) { $extras += @('--es', @@EXTRA_CA@@, $CaSha) }
+if ($CaSha -and $CaUrl) { $extras += @('--es', @@EXTRA_CA_URL@@, $CaUrl) }
+Adb -s $Serial shell am start -n "$Package/$Activity" @extras | Out-Null
 Remove-Item $apk -Force -ErrorAction SilentlyContinue
 Adb disconnect $Serial | Out-Null
 
@@ -148,13 +156,20 @@ Write-Host '  3. In the admin: Displays > Pair a display, and type the code.'
 """
 
 
-def build(*, server: str, apk_url: str, apk_sha256: str, package: str, version: str) -> str:
-    """The script text for this server and app. Raises ValueError if anything inserted looks unsafe."""
+def build(*, server: str, apk_url: str, apk_sha256: str, package: str, version: str,
+          ca_sha256: str | None = None, ca_url: str | None = None) -> str:
+    """The script text for this server and app. Raises ValueError if anything inserted looks unsafe.
+    ca_sha256 / ca_url: this server's CA fingerprint and its plain-HTTP address, passed to the app (EXTRA_CA_SHA256,
+    EXTRA_CA_URL) so it trusts the CA and nothing else (provision/trust.py)."""
     for name, value in (("server", server), ("apk_url", apk_url)):
         if not _SAFE.match(value or ""):
             raise ValueError(f"unsafe {name}")
     if not re.fullmatch(r"[0-9a-f]{64}", apk_sha256 or ""):
         raise ValueError("bad checksum")
+    if ca_sha256 and not re.fullmatch(r"[0-9a-f]{64}", ca_sha256):
+        raise ValueError("bad CA fingerprint")
+    if ca_url and not re.fullmatch(r"http://[A-Za-z0-9.\-\[\]:]+/ca\.crt", ca_url):
+        raise ValueError("bad CA address")
     if package not in _PACKAGES:
         raise ValueError("unknown package")
     text = (_TEMPLATE
@@ -162,5 +177,7 @@ def build(*, server: str, apk_url: str, apk_sha256: str, package: str, version: 
             .replace("@@VERSION_TEXT@@", re.sub(r"[^A-Za-z0-9._-]", "", version or "latest") or "latest")
             .replace("@@SERVER@@", _q(server)).replace("@@APK_URL@@", _q(apk_url)).replace("@@APK_SHA@@", _q(apk_sha256))
             .replace("@@PACKAGE@@", _q(package)).replace("@@ACTIVITY@@", _q(SETUP_ACTIVITY))
-            .replace("@@RECEIVER@@", _q(ADMIN_RECEIVER)).replace("@@EXTRA@@", _q(EXTRA_SERVER)))
+            .replace("@@RECEIVER@@", _q(ADMIN_RECEIVER)).replace("@@EXTRA@@", _q(EXTRA_SERVER))
+            .replace("@@CA_SHA@@", _q(ca_sha256 or "")).replace("@@CA_URL@@", _q(ca_url or ""))
+            .replace("@@EXTRA_CA@@", _q(EXTRA_CA_SHA256)).replace("@@EXTRA_CA_URL@@", _q(EXTRA_CA_URL)))
     return text.replace("\r\n", "\n").replace("\n", "\r\n")  # Windows PowerShell likes CRLF

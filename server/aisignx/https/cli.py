@@ -52,8 +52,8 @@ def use_ca(names):
     folder = tls_dir()
     try:
         extra = certs.clean_names(list(names)) if names else []
-        own = ca.server_names()
-        ca.ensure_server_certificate(folder, own + [n for n in extra if n not in own], replace=True)
+        ca.check_names(folder, extra)
+        ca.ensure_server_certificate(folder, ca.names_for_reissue(folder, extra), replace=True)
     except certs.CertError as e:
         raise click.ClickException(str(e))
     info, ca_info = certs.current(folder), ca.ca_info(folder)

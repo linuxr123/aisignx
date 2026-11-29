@@ -12,6 +12,13 @@ Three changes to cheroot's defaults, each covered by tests/test_webserver.py and
 * A new connection waits in the selector until the client sends something, so a silent client
   costs a socket, not a worker thread. At most MAX_IDLE_CONNECTIONS wait at once (Windows select()
   handles 512 sockets); past that the longest idle one is closed.
+* One remote address gets at most MAX_HANDSHAKES_PER_IP handshakes at a time (each holds a worker
+  thread for up to HANDSHAKE_TIMEOUT). Extra ones wait up to HANDSHAKE_TIMEOUT for a slot: a browser or
+  WebView opens six or more connections at once, and several screens can share one address behind NAT,
+  and a handshake that goes on normally gives its slot back in milliseconds. Only stalled handshakes
+  keep a slot. A waiting handshake holds a worker thread too, so at most MAX_WAITING_PER_IP from one
+  address, and at most a quarter of the HTTPS listener's worker threads in all, may wait; past that, extra
+  ones are closed. This computer (loopback) is not limited.
 * The certificate can be replaced while serving: reload_if_changed() swaps in a new SSLContext when
   server.crt or server.key changes. Open connections keep the old one; new ones get the new one.
 
@@ -38,7 +45,10 @@ from werkzeug.wsgi import FileWrapper
 log = logging.getLogger("aisignx.webserver")
 
 IDLE_TIMEOUT = 120          # seconds: an idle keep-alive connection, or a read or write that stalls (waitress used 120)
-HANDSHAKE_TIMEOUT = 10      # seconds a client gets to finish the TLS handshake once it has started it
+HANDSHAKE_TIMEOUT = 5       # seconds a client gets to finish the TLS handshake once it has started it
+MAX_HANDSHAKES_PER_IP = 16  # TLS handshakes one remote address may have going at once; more wait for a slot
+MAX_WAITING_PER_IP = 4      # handshakes from one address that may wait for a slot (each holds a worker thread)
+WAITING_SHARE = 4           # all waiting handshakes together: at most 1/WAITING_SHARE of the worker threads
 MAX_IDLE_CONNECTIONS = 400  # connections waiting for a request; Windows select() handles at most 512 sockets
 RELOAD_CHECK_SECONDS = 30   # how often serve() looks for a new certificate
 FILE_BLOCK = 256 * 1024     # bytes per write for downloads (werkzeug's default of 8 KB is slow through TLS)
@@ -111,6 +121,81 @@ def reload_all() -> int:
     return sum(1 for tls in list(_ADAPTERS) if tls.reload_if_changed())
 
 
+class _HandshakeSlots:
+    """How many TLS handshakes each remote address has going now, and how many wait for a slot."""
+
+    def __init__(self, threads: int = 40):
+        self._cond = threading.Condition()
+        self._busy: dict[str, int] = {}
+        self._waiting: dict[str, int] = {}
+        self._waiting_total = 0
+        self.set_worker_threads(threads)
+
+    def set_worker_threads(self, threads: int) -> None:
+        """The HTTPS listener's worker threads: at most a quarter of them may wait for a handshake slot."""
+        with self._cond:
+            self.max_waiting = max(0, int(threads)) // WAITING_SHARE
+
+    def acquire(self, addr: str, timeout: float = 0.0) -> bool:
+        """Take a slot, waiting up to `timeout` seconds for one. False when none came free in time, or when
+        MAX_WAITING_PER_IP others from that address, or max_waiting in all, are waiting already."""
+        if is_exempt(addr):
+            return True
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            if self._busy.get(addr, 0) >= MAX_HANDSHAKES_PER_IP:
+                if (timeout <= 0 or self._waiting.get(addr, 0) >= MAX_WAITING_PER_IP
+                        or self._waiting_total >= self.max_waiting):
+                    return False
+                self._waiting[addr] = self._waiting.get(addr, 0) + 1
+                self._waiting_total += 1
+                try:
+                    while self._busy.get(addr, 0) >= MAX_HANDSHAKES_PER_IP:
+                        left = deadline - time.monotonic()
+                        if left <= 0:
+                            return False
+                        self._cond.wait(left)
+                finally:
+                    self._waiting[addr] -= 1
+                    self._waiting_total -= 1
+                    if not self._waiting[addr]:
+                        del self._waiting[addr]
+            self._busy[addr] = self._busy.get(addr, 0) + 1
+            return True
+
+    def release(self, addr: str) -> None:
+        if is_exempt(addr):
+            return
+        with self._cond:
+            left = self._busy.get(addr, 0) - 1
+            if left > 0:
+                self._busy[addr] = left
+            else:
+                self._busy.pop(addr, None)
+            self._cond.notify_all()
+
+    def waiting(self, addr: str) -> int:
+        with self._cond:
+            return self._waiting.get(addr, 0)
+
+    def waiting_total(self) -> int:
+        with self._cond:
+            return self._waiting_total
+
+    def busy(self, addr: str) -> int:
+        with self._cond:
+            return self._busy.get(addr, 0)
+
+
+def is_exempt(addr: str) -> bool:
+    """Loopback (this computer: the soak test, a local tool) is not limited."""
+    from .listeners import is_loopback
+    return is_loopback(addr)
+
+
+HANDSHAKES = _HandshakeSlots()
+
+
 class _Connection(HTTPConnection):
     """Does the TLS handshake, with its own timeout, before reading the first request."""
 
@@ -118,13 +203,20 @@ class _Connection(HTTPConnection):
 
     def communicate(self):
         if not self._tls_ready and isinstance(self.socket, ssl.SSLSocket):
+            addr = str(getattr(self, "remote_addr", None) or "?")
+            if not HANDSHAKES.acquire(addr, HANDSHAKE_TIMEOUT):
+                log.debug("Closed a TLS connection from %s: no handshake slot came free (too many stalled or waiting)",
+                          addr)
+                return False  # the worker closes the connection
             try:
                 self.socket.settimeout(HANDSHAKE_TIMEOUT)
                 self.socket.do_handshake()
                 self.socket.settimeout(self.server.timeout)
             except (OSError, ValueError) as exc:  # ssl.SSLError and timeouts are OSErrors
-                log.debug("TLS handshake with %s failed: %s", getattr(self, "remote_addr", "?"), exc)
+                log.debug("TLS handshake with %s failed: %s", addr, exc)
                 return False  # the worker closes the connection
+            finally:
+                HANDSHAKES.release(addr)
             self._tls_ready = True
         return super().communicate()
 
@@ -171,6 +263,8 @@ class Server(cheroot_wsgi.Server):
         super().__init__((host, port), _with_big_file_blocks(app), numthreads=threads, max=threads,
                          request_queue_size=socket.SOMAXCONN, timeout=IDLE_TIMEOUT, shutdown_timeout=5)
         self.ssl_adapter = tls
+        if tls is not None:
+            HANDSHAKES.set_worker_threads(threads)
         self.label = f"{'https' if tls else 'http'}://{host}:{port}"
 
     def prepare(self):

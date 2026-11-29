@@ -2,10 +2,14 @@
 # Install the AiSignX server as a service that starts with the computer (Linux with systemd, macOS).
 #
 #   sudo ./scripts/install-server.sh                 install, or upgrade an existing install
-#   sudo ./scripts/install-server.sh --port 8080     listen on another port
+#   sudo ./scripts/install-server.sh --port 8080     plain HTTP on another port
+#   sudo ./scripts/install-server.sh --https-port 0  a new install without built-in HTTPS (default: 8443)
 #   sudo ./scripts/install-server.sh --uninstall     remove the service and program (keeps your data)
 #   sudo ./scripts/install-server.sh --uninstall --purge   ... and delete the data too
 #
+# A new install serves HTTPS itself on port 8443 with the server's own certificate authority (AISIGNX_HTTPS_PORT in the
+# settings file; plain HTTP then gives other devices only the install link, downloads, /ca.crt and /healthz).
+# An upgrade keeps the settings it has. With --https, nginx serves HTTPS instead (docs/https.md).
 # At the end it prints a one-time link to the setup wizard (valid 24 hours). A new link later: sudo /opt/aisignx/setup-link.sh
 #
 # Run it from the AiSignX folder (the one that contains server/), or point --source at one.
@@ -14,6 +18,7 @@
 set -euo pipefail
 
 PORT=5000
+HTTPS_PORT=8443   # built-in HTTPS for a new install (0 = none); an existing settings file keeps its own
 HOST=0.0.0.0
 YES=0
 UNINSTALL=0
@@ -26,10 +31,11 @@ DATA=""
 SERVICE_USER=""
 HTTPS=0   # --https: also run setup-nginx.sh at the end (nginx + HTTPS)
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,18p' "$0" | sed 's/^# \{0,1\}//'; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --port) PORT="${2:?--port needs a number}"; shift 2 ;;
+    --https-port) HTTPS_PORT="${2:?--https-port needs a number}"; shift 2 ;;
     --host) HOST="${2:?--host needs an address}"; shift 2 ;;
     --source) SOURCE="${2:?--source needs a folder}"; shift 2 ;;
     --prefix) PREFIX="${2:?--prefix needs a folder}"; shift 2 ;;
@@ -52,6 +58,8 @@ warn() { printf '    \033[33m%s\033[0m\n' "$1"; }
 die()  { printf '\033[31mError: %s\033[0m\n' "$1" >&2; exit 1; }
 
 [[ "$PORT" =~ ^[0-9]+$ ]] && (( PORT >= 1 && PORT <= 65535 )) || die "--port must be a number from 1 to 65535."
+[[ "$HTTPS_PORT" =~ ^[0-9]+$ ]] && (( HTTPS_PORT <= 65535 && HTTPS_PORT != PORT )) || die "--https-port must be 0 (none) or a port other than --port."
+[[ $HTTPS -eq 1 ]] && HTTPS_PORT=0   # nginx serves HTTPS (setup-nginx.sh); no second HTTPS listener in the server
 
 # --- Where we are -------------------------------------------------------------------------
 OS="$(uname -s)"
@@ -180,7 +188,7 @@ ok "$(id "$SERVICE_USER")"
 # --- Program files (kept separate from the data so an upgrade never touches your media) ----
 step "Program files"
 service_stop
-mkdir -p "$PREFIX" "$DATA/instance" "$DATA/uploads" "$DATA/backups" "$LOG_DIR"
+mkdir -p "$PREFIX" "$DATA/instance" "$DATA/uploads" "$DATA/backups" "$LOG_DIR" "$DATA/tls"
 if [[ $UPGRADE -eq 1 && -d "$APP" && -x "$VENV/bin/flask" && -f "$DATA/instance/aisignx.db" ]]; then
   step "Backing up the database before upgrading"
   ( cd "$APP" && env AISIGNX_INSTANCE_DIR="$DATA/instance" AISIGNX_UPLOAD_DIR="$DATA/uploads" AISIGNX_BACKUP_DIR="$DATA/backups" AISIGNX_LOG_DIR="$LOG_DIR" \
@@ -212,7 +220,12 @@ AISIGNX_INSTANCE_DIR=$DATA/instance
 AISIGNX_UPLOAD_DIR=$DATA/uploads
 AISIGNX_BACKUP_DIR=$DATA/backups
 AISIGNX_LOG_DIR=$LOG_DIR
-# AISIGNX_SECURE_COOKIES=1        # turn on when you serve over HTTPS (docs/https.md)
+$(if (( HTTPS_PORT > 0 )); then printf '%s\n' \
+  "# Built-in HTTPS with the server's own certificate authority (docs/https.md). Plain HTTP on port $PORT then gives" \
+  "# other devices only the install link, checksum-checked downloads, /ca.crt and /healthz." \
+  "# AISIGNX_LAN_HTTP=full lets screens use plain HTTP for everything." \
+  "AISIGNX_HTTPS_PORT=$HTTPS_PORT"
+else echo "# AISIGNX_SECURE_COOKIES=1        # turn on when you serve over HTTPS (docs/https.md)"; fi)
 # AISIGNX_MAX_UPLOAD_MB=2048
 EOF
   ok "Created"
@@ -220,6 +233,10 @@ else
   ok "Kept your existing settings"
 fi
 chmod 0640 "$ENV_FILE"
+# The HTTPS port the server itself serves (from the settings file, new or kept), or 0.
+env_value() { sed -nE "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"?([^\"]*)\"?[[:space:]]*\$/\1/p" "$ENV_FILE" | tail -n 1; }
+BUILTIN_HTTPS="$(env_value AISIGNX_HTTPS_PORT)"
+[[ "$BUILTIN_HTTPS" =~ ^[0-9]{1,5}$ ]] && (( BUILTIN_HTTPS >= 1 && BUILTIN_HTTPS <= 65535 )) || BUILTIN_HTTPS=0
 chown -R "$SERVICE_USER" "$DATA" 2>/dev/null || true
 [[ "$OS" == "Linux" ]] && chgrp "$SERVICE_USER" "$ENV_FILE" 2>/dev/null || true
 chmod -R go-rwx "$DATA/instance"   # the database and the secret key
@@ -256,8 +273,16 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   [[ "$value" == \"*\" ]] && value="${value:1:${#value}-2}"
   vars+=("$name=$value")
 done < "$ENV_FILE"
-# With nginx in front (setup-nginx.sh) the links use HTTPS on nginx's port.
+# With nginx in front (setup-nginx.sh) the links use HTTPS on nginx's port; with built-in HTTPS (AISIGNX_HTTPS_PORT)
+# and restricted plain HTTP, HTTPS on that port.
 link=(--port "$PORT")
+builtin=""; lan_http=""
+for v in "${vars[@]}"; do
+  case "$v" in AISIGNX_HTTPS_PORT=*) builtin="${v#*=}" ;; AISIGNX_LAN_HTTP=*) lan_http="${v#*=}" ;; esac
+done
+if [[ "$builtin" =~ ^[0-9]{1,5}$ ]] && (( builtin > 0 )) && [[ "${lan_http,,}" != "full" ]]; then
+  link=(--https --port "$builtin")
+fi
 if [[ -f "$NGINX_CONF" ]]; then
   https_port="$(sed -nE 's/^[[:space:]]*listen[[:space:]]+([0-9]{1,5})[[:space:]]+ssl([[:space:];].*)?$/\1/p' "$NGINX_CONF" | head -n 1)"
   [[ -n "$https_port" ]] && link=(--https --port "$https_port")
@@ -323,9 +348,12 @@ EOF
   if [[ $START -eq 1 ]]; then launchctl bootstrap system "$PLIST" 2>/dev/null || launchctl load -w "$PLIST"; fi
 fi
 
+FW_PORTS=("$PORT"); (( BUILTIN_HTTPS > 0 )) && FW_PORTS+=("$BUILTIN_HTTPS")
 if [[ $OPEN_FIREWALL -eq 1 && "$OS" == "Linux" ]]; then
-  if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then ufw allow "$PORT/tcp" >/dev/null && ok "Opened port $PORT in ufw"
-  elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then firewall-cmd --permanent --add-port="$PORT/tcp" >/dev/null && firewall-cmd --reload >/dev/null && ok "Opened port $PORT in firewalld"; fi
+  for p in "${FW_PORTS[@]}"; do
+    if command -v ufw >/dev/null 2>&1 && ufw status | grep -q "Status: active"; then ufw allow "$p/tcp" >/dev/null && ok "Opened port $p in ufw"
+    elif command -v firewall-cmd >/dev/null 2>&1 && firewall-cmd --state >/dev/null 2>&1; then firewall-cmd --permanent --add-port="$p/tcp" >/dev/null && firewall-cmd --reload >/dev/null && ok "Opened port $p in firewalld"; fi
+  done
 fi
 
 if [[ $START -eq 1 ]]; then
@@ -341,6 +369,24 @@ step "Done"
 ok "AiSignX is installed and will start with this computer."
 echo "    Settings: $ENV_FILE    Data: $DATA"
 echo "    $([[ "$OS" == "Linux" ]] && echo "Status: systemctl status aisignx   Logs: journalctl -u aisignx -f" || echo "Logs: $LOG_DIR/service.err.log")"
+if (( BUILTIN_HTTPS > 0 )) && [[ $HTTPS -ne 1 ]]; then
+  # The address of the interface with the default route (not a Docker or VM bridge).
+  ip_addr="$(ip -4 route get 1.1.1.1 2>/dev/null | sed -nE 's/.* src ([0-9.]+).*/\1/p' | head -n 1)"
+  [[ -n "$ip_addr" ]] || ip_addr="$(hostname -I 2>/dev/null | awk '{print $1}')"
+  ok "Open https://${ip_addr:-this-computer}$([[ $BUILTIN_HTTPS != 443 ]] && echo ":$BUILTIN_HTTPS")/ (HTTPS, certificate from this server's own certificate authority)."
+  if [[ -f "$DATA/tls/ca.crt" ]]; then
+    fp="$("$VENV/bin/python" -I -c 'import sys
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
+h = x509.load_pem_x509_certificate(open(sys.argv[1], "rb").read()).fingerprint(hashes.SHA256()).hex().upper()
+print(":".join(h[i:i + 2] for i in range(0, len(h), 2)))' "$DATA/tls/ca.crt" 2>/dev/null || true)"
+    [[ -n "$fp" ]] && echo "    CA SHA-256 fingerprint: $fp"
+  else
+    echo "    The CA fingerprint is on Admin > System > HTTPS once the server has started."
+  fi
+  echo "    Browsers warn until this PC or phone trusts the CA: System > HTTPS has the file and one-line commands."
+  echo "    Other devices get only the install link, downloads, /ca.crt and /healthz over http://<this computer>:$PORT."
+fi
 if [[ "$HTTPS" == 1 ]]; then
   step "HTTPS with nginx"
   AISIGNX_PREFIX="$PREFIX" AISIGNX_DATA="$DATA" AISIGNX_USER="$SERVICE_USER" "$(dirname "$0")/setup-nginx.sh" --port "$PORT" \

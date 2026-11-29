@@ -37,6 +37,12 @@ Operations (Phase 6). Everything below is per process: run one server process.
     AISIGNX_BACKUP_DIR    where backup archives are written (default: <instance parent>/backups)
     AISIGNX_TLS_DIR       where the HTTPS certificate and key are kept, server.crt and server.key,
                           and this server's own CA, ca.crt and ca.key (default: <instance parent>/tls)
+    AISIGNX_TLS_NAMES     extra host names or IP addresses that the certificate from this server's
+                          CA must always hold, separated by spaces or commas (Docker: the host's
+                          LAN address, since the container only knows its own; default: none)
+    AISIGNX_CA_DOMAINS    DNS domains this server's own CA may vouch for besides local names, such
+                          as example.com, separated by commas. Read once, when the CA is made
+                          (first start with HTTPS). Default: none
     AISIGNX_SMTP_PASSWORD password for the alert mail server; never stored in the database
     AISIGNX_LOGIN_MAX_PER_IP    failed sign-ins per IP address per window (default: 20)
     AISIGNX_LOGIN_MAX_PER_USER  failed sign-ins per user name per window (default: 5)
@@ -159,6 +165,8 @@ def build_config(instance_path: str) -> dict:
         "JOBS_ENABLED": os.environ.get("AISIGNX_JOBS", "1").strip() != "0",
         "BACKUP_DIR": os.environ.get("AISIGNX_BACKUP_DIR") or str(data_root / "backups"),
         "TLS_DIR": os.environ.get("AISIGNX_TLS_DIR") or str(data_root / "tls"),   # server.crt and server.key (never backed up)
+        "TLS_NAMES": (os.environ.get("AISIGNX_TLS_NAMES") or "").replace(",", " ").split(),
+        "CA_DOMAINS": (os.environ.get("AISIGNX_CA_DOMAINS") or "").replace(",", " ").split(),
         "SMTP_PASSWORD": os.environ.get("AISIGNX_SMTP_PASSWORD") or None,
         "LOGIN_MAX_PER_IP": _env_int("AISIGNX_LOGIN_MAX_PER_IP", 20),
         "LOGIN_MAX_PER_USER": _env_int("AISIGNX_LOGIN_MAX_PER_USER", 5),

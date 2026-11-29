@@ -1,7 +1,10 @@
 # Caddy in front of AiSignX (docker compose --profile https up -d).
 # Caddy gets and renews a certificate by itself and passes live updates through unbuffered.
 # Set AISIGNX_PROXY_HOPS=1 for the aisignx service so it trusts Caddy's X-Forwarded-* headers,
-# and AISIGNX_SECURE_COOKIES=1 once HTTPS works. See docs/https.md.
+# and AISIGNX_SECURE_COOKIES=1 once HTTPS works. See docs/https.md and docs/docker.md.
+# Caddy talks plain HTTP to port 5000 inside the Docker network. That port is restricted for
+# everyone else, but HTTPS that Caddy passes on (Caddy's address in AISIGNX_TRUSTED_PROXIES,
+# X-Forwarded-Proto https) gets the whole app. The built-in HTTPS on 8443 keeps running beside it.
 
 # Public host name with a Let's Encrypt certificate: set AISIGNX_DOMAIN (e.g. in a .env file
 # next to docker-compose.yml) to a DNS name that points at this machine, with ports 80 and

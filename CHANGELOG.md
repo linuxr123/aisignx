@@ -44,6 +44,43 @@ Done since the last plan: the device agent and watchdog, signed commands, the Wi
 ### Fixed 2026-11-14
 - Videos whose MP4 index is at the end of the file (e.g. "sample-10s") stalled on Android and Windows. Uploads are now rewritten with the index at the front (lossless), and the existing file was fixed.
 
+## Unreleased: HTTPS for every client (Android 3.0.13, Windows app 3.7.0)
+
+Unit-tested, and the certificate checks were run in the real Electron runtime, Python and Windows CryptoAPI on the
+development PC. Nothing here has run on a real install, tablet, TV box or second PC yet.
+
+### Added
+- **QR codes and install links use HTTPS only.** The Android app is downloaded from a public HTTPS copy (the GitHub
+  release asset): set its address on the Downloads page; the server keeps it only if size and SHA-256 match the uploaded
+  file (allowed hosts are a setting, GitHub by default). Plain HTTP on the LAN only when the admin ticks "This site has no
+  internet". Migration 0030 adds `downloads.public_url`.
+- **Every client trusts the server's own CA.** The QR code, the phone landing page, the install link and the TV script give
+  the app the server's HTTPS address and the CA fingerprint (`ca_sha256`); the app fetches `/ca.crt` and keeps it only if
+  the fingerprint matches. The Windows set-up script checks and installs the CA for the PC, then uses https. Paired apps get
+  the CA in the manifest and move from the old one-certificate pin to the CA over that pinned connection, so a renewed
+  certificate no longer cuts screens off. Android 3.0.13 and Windows app 3.7.0 check the host name for CA certificates and
+  explain when the certificate does not name the address. On Android the CA is installed for the whole tablet (so Chrome
+  trusts it) only when the QR page's new checkbox is ticked: Android does not enforce the CA's name limit for other apps.
+- **The CA may only vouch for local names** (a critical name-constraints extension: localhost, the host name, `.local`,
+  `.lan`, `.home`, `.home.arpa`, `.internal` and the like, plus `AISIGNX_TLS_NAMES` and the new `AISIGNX_CA_DOMAINS`).
+  OpenSSL, Windows and Electron enforce it. IP addresses are kept private by the server itself (TLS clients cannot be given
+  an IP limit that Electron accepts). `tools/check-ca-compat.py` repeats the compatibility check. A QR code or set-up
+  script for an address the certificate does not name is refused, with an "Issue again with these addresses" button.
+- **Docker serves HTTPS** on 8443 with its CA in `/data/tls`, and restricted plain HTTP on 5000. An upgraded container keeps
+  full plain HTTP until the admin restricts it. New setting `AISIGNX_TLS_NAMES` (the host's address).
+- **New Windows and Linux server installs serve HTTPS on 8443** by default; existing installs keep their settings. The
+  installer's last screen shows the address and the CA fingerprint.
+
+### Fixed
+- Behind nginx, IIS or Caddy the session and screen cookies stay Secure.
+- A certificate made or imported by an administrator stays readable by the server and nginx.
+- An unreadable `server.crt` is never overwritten; virtual adapters (Hyper-V, WSL, Docker) no longer cause a new
+  certificate at each boot; a renewal keeps the old addresses.
+- TLS handshakes: 5 s limit, at most 16 at once per address plus 4 waiting, and waiting handshakes may use at most a quarter
+  of the threads.
+- The Linux and Windows "trust this CA" commands install exactly the one certificate they checked.
+- Setup links are https when built-in HTTPS is on.
+
 ## Unreleased: The server's own CA, restricted plain HTTP (installer plan steps 8 and 8a)
 
 ### Added

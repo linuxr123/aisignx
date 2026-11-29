@@ -153,6 +153,131 @@ def test_stalled_clients_do_not_block_others(echo_app, tls_dir):
             s.close()
 
 
+def test_stalled_handshakes_per_address_are_capped(echo_app, tls_dir, monkeypatch):
+    """Stalled handshakes hold at most MAX_HANDSHAKES_PER_IP slots; MAX_WAITING_PER_IP more wait, extra ones are
+    closed at once, and every stalled one is closed after HANDSHAKE_TIMEOUT."""
+    monkeypatch.setattr(webserver, "is_exempt", lambda addr: False)   # treat 127.0.0.1 as a LAN client
+    monkeypatch.setattr(webserver, "MAX_HANDSHAKES_PER_IP", 4)
+    monkeypatch.setattr(webserver, "HANDSHAKE_TIMEOUT", 1)
+    assert webserver.MAX_WAITING_PER_IP == 4
+    with running(echo_app, _adapter(tls_dir), threads=16) as port:     # 16 threads: 4 may wait in all
+        def half_hello():
+            s = socket.create_connection(("127.0.0.1", port), timeout=5)
+            s.sendall(b"\x16\x03\x01\x02\x00")  # the start of a ClientHello, then nothing
+            return s
+        first = [half_hello() for _ in range(4)]
+        deadline = time.monotonic() + 3
+        while webserver.HANDSHAKES.busy("127.0.0.1") < 4 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        waiting = [half_hello() for _ in range(4)]
+        while webserver.HANDSHAKES.waiting("127.0.0.1") < 4 and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert webserver.HANDSHAKES.busy("127.0.0.1") == 4 and webserver.HANDSHAKES.waiting("127.0.0.1") == 4
+        extra = half_hello()
+        extra.settimeout(0.5)
+        try:
+            assert extra.recv(1) == b""          # no room to wait: closed at once
+        except ConnectionResetError:
+            pass
+        t0 = time.monotonic()
+        for s in first + waiting:                # every stalled one is closed after its timeout
+            s.settimeout(5)
+            try:
+                assert s.recv(1) == b""
+            except ConnectionResetError:
+                pass
+        assert time.monotonic() - t0 < 4
+        for s in first + waiting + [extra]:
+            s.close()
+        deadline = time.monotonic() + 3
+        while webserver.HANDSHAKES.busy("127.0.0.1") and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert _get(port, "/echo", tls_dir)[0] == 200     # slots are given back
+        assert webserver.HANDSHAKES.busy("127.0.0.1") == 0 and webserver.HANDSHAKES.waiting("127.0.0.1") == 0
+
+
+@pytest.mark.parametrize("clients", [8, 20])
+def test_bursts_from_one_address_all_succeed(echo_app, tls_dir, monkeypatch, clients):
+    """A WebView or Electron opens many connections at once (and screens behind NAT share an address): extra
+    handshakes wait for a slot instead of being reset."""
+    monkeypatch.setattr(webserver, "is_exempt", lambda addr: False)
+    assert webserver.MAX_HANDSHAKES_PER_IP == 16 and webserver.HANDSHAKE_TIMEOUT == 5
+    results: list = []
+    with running(echo_app, _adapter(tls_dir), threads=clients + 4) as port:
+        start = threading.Barrier(clients)
+
+        def one():
+            start.wait()
+            try:
+                results.append(_get(port, "/echo", tls_dir)[0])
+            except Exception as exc:          # a reset shows up here
+                results.append(repr(exc))
+
+        workers = [threading.Thread(target=one) for _ in range(clients)]
+        for t in workers:
+            t.start()
+        for t in workers:
+            t.join(timeout=30)
+    assert results == [200] * clients
+
+
+def test_loopback_is_not_capped():
+    slots = webserver._HandshakeSlots()
+    cap = webserver.MAX_HANDSHAKES_PER_IP
+    assert all(slots.acquire("127.0.0.1") for _ in range(cap + 10)) and slots.busy("127.0.0.1") == 0
+    assert all(slots.acquire("192.168.1.30") for _ in range(cap)) and not slots.acquire("192.168.1.30")
+    t0 = time.monotonic()
+    assert not slots.acquire("192.168.1.30", timeout=0.2) and time.monotonic() - t0 >= 0.19   # waited, none came free
+    threading.Timer(0.1, slots.release, args=("192.168.1.30",)).start()
+    assert slots.acquire("192.168.1.30", timeout=2)                                          # one came free
+    assert slots.acquire("192.168.1.31") and slots.waiting("192.168.1.30") == 0
+
+
+def test_waiting_per_address_is_capped_at_four():
+    slots = webserver._HandshakeSlots(threads=400)
+    cap = webserver.MAX_HANDSHAKES_PER_IP
+    assert all(slots.acquire("192.168.1.30") for _ in range(cap))
+    waiters = [threading.Thread(target=slots.acquire, args=("192.168.1.30", 1.0)) for _ in range(4)]
+    for t in waiters:
+        t.start()
+    deadline = time.monotonic() + 2
+    while slots.waiting("192.168.1.30") < 4 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert slots.waiting("192.168.1.30") == 4
+    t0 = time.monotonic()
+    assert not slots.acquire("192.168.1.30", timeout=1.0) and time.monotonic() - t0 < 0.5    # a fifth: closed at once
+    for t in waiters:
+        t.join(timeout=3)
+    assert slots.waiting("192.168.1.30") == 0 and slots.waiting_total() == 0
+
+
+def test_waiting_in_all_is_capped_at_a_quarter_of_the_threads():
+    slots = webserver._HandshakeSlots(threads=8)          # 2 may wait in all
+    assert slots.max_waiting == 2
+    cap = webserver.MAX_HANDSHAKES_PER_IP
+    addrs = [f"10.0.0.{i}" for i in range(1, 4)]
+    for a in addrs:
+        assert all(slots.acquire(a) for _ in range(cap))
+    waiters = [threading.Thread(target=slots.acquire, args=(a, 1.0)) for a in addrs[:2]]
+    for t in waiters:
+        t.start()
+    deadline = time.monotonic() + 2
+    while slots.waiting_total() < 2 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert slots.waiting_total() == 2
+    t0 = time.monotonic()
+    assert not slots.acquire(addrs[2], timeout=1.0) and time.monotonic() - t0 < 0.5   # another address: no room
+    for t in waiters:
+        t.join(timeout=3)
+    assert slots.waiting_total() == 0
+    assert webserver._HandshakeSlots(threads=3).max_waiting == 0                     # never more than a quarter
+
+
+def test_the_https_listener_sets_the_waiting_cap(echo_app, tls_dir):
+    webserver.Server(echo_app, "127.0.0.1", 0, 20, _adapter(tls_dir))
+    assert webserver.HANDSHAKES.max_waiting == 5
+
+
 def test_plain_http_on_the_https_port_is_closed(echo_app, tls_dir):
     with running(echo_app, _adapter(tls_dir)) as port:
         with socket.create_connection(("127.0.0.1", port), timeout=5) as s:

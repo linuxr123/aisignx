@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
   <title>Install AiSignX</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='vendor/bootstrap/bootstrap.min.css') }}">
 </head>
@@ -13,20 +14,28 @@
   {% if link %}
   <div class="card mb-3"><div class="card-body">
     <h2 class="h6">1. Download and install the app</h2>
-    <a class="btn btn-primary btn-lg w-100" href="{{ link }}">Download the app ({{ download.version or "latest" }})</a>
-    <p class="small text-secondary mt-2 mb-0">Android asks once to allow installs from this browser: allow it, open the file, press Install.</p>
+    <a class="btn btn-primary btn-lg w-100" href="{{ link }}" rel="noopener noreferrer">Download the app ({{ download.version or "latest" }})</a>
+    <p class="small text-secondary mt-2 mb-0">Android asks once to allow installs from this browser: allow it, open the file, press Install.
+      {% if plain %}The app comes from this server over plain HTTP (this site has no internet).{% else %}The app comes from a public HTTPS address; the administrator checked that it is the same file.{% endif %}</p>
   </div></div>
   {% include "provision/_warnings.html" %}
   <div class="card mb-3"><div class="card-body">
     <h2 class="h6">2. Open the app and enter the server address</h2>
-    <p class="mb-1"><code class="fs-5">{{ base }}</code></p>
-    <p class="small text-secondary mb-0">Press Test, then Save. The app shows a short pairing code.</p>
+    <p class="mb-1"><code class="fs-5 text-break">{{ base }}</code></p>
+    {% if ca %}
+    <p class="small mb-1">The app then asks to trust this server's certificate. Compare the fingerprint it shows with this one:</p>
+    <p class="mb-1"><code class="fs-6">{{ ca.short }}</code></p>
+    <details class="small text-secondary"><summary>Full SHA-256 fingerprint</summary><code class="text-break">{{ ca.text }}</code></details>
+    {% endif %}
+    <p class="small text-secondary mb-0 mt-2">Press Test, then Save. The app shows a short pairing code.</p>
   </div></div>
   <div class="card mb-3"><div class="card-body">
     <h2 class="h6">3. Pair it</h2>
     <p class="mb-0">On a computer, sign in to the admin, open <strong>Displays &rarr; Pair a display</strong> and type the code. The screen then starts playing.</p>
   </div></div>
   <p class="small text-secondary">A phone or TV box set up this way is a normal screen: no full lock-down. For a locked kiosk tablet use the QR set-up in the admin (it needs a factory reset).</p>
+  {% elif has_app %}
+  <div class="alert alert-warning">The app is not offered here yet: the administrator has not added a public HTTPS copy of it. Ask them to add one on the Downloads page.</div>
   {% else %}
   <div class="alert alert-warning">There is no Android app on this server yet. Ask the administrator to add one on the Downloads page.</div>
   {% endif %}

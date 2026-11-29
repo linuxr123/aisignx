@@ -17,11 +17,18 @@
 
     powershell -ExecutionPolicy Bypass -File scripts\install-server.ps1
     powershell -ExecutionPolicy Bypass -File scripts\install-server.ps1 -Port 8080
+    powershell -ExecutionPolicy Bypass -File scripts\install-server.ps1 -HttpsPort 0          # no built-in HTTPS
     powershell -ExecutionPolicy Bypass -File scripts\install-server.ps1 -Uninstall            # keeps your data
     powershell -ExecutionPolicy Bypass -File scripts\install-server.ps1 -Uninstall -Purge     # deletes it too
 
   -Uninstall removes only what this script put in Program Files\AiSignX; the Windows agent
   (Program Files\AiSignX\Agent) stays.
+
+  HTTPS: a new install serves HTTPS itself on port 8443 (-HttpsPort), with a certificate from the server's own
+  certificate authority, and plain HTTP on -Port gives other devices only the install link, checksum-checked
+  downloads, /ca.crt and /healthz (docs\https.md). This is AISIGNX_HTTPS_PORT=8443 in aisignx.env, written for new
+  installs only: an upgrade keeps the settings it has, so screens paired over http:// keep working. With -Https,
+  nginx serves HTTPS instead and the built-in HTTPS port is not set.
 
   At the end it prints a one-time link to the setup wizard (valid for 24 hours). For a new link later, run
   setup-link.ps1 in the install folder as administrator:
@@ -33,6 +40,8 @@
 [CmdletBinding()]
 param(
     [int]$Port = 5000,
+    # Built-in HTTPS port for a new install (0 = none). An existing install keeps its own setting.
+    [int]$HttpsPort = 8443,
     [string]$Source = '',
     [string]$InstallDir = (Join-Path $env:ProgramFiles 'AiSignX'),
     [string]$DataDir = (Join-Path $env:ProgramData 'AiSignX'),
@@ -68,6 +77,8 @@ $SetupLink = Join-Path $InstallDir 'setup-link.ps1'
 $ToolsDir = Join-Path $InstallDir 'tools'
 $OldToolsDir = Join-Path $DataDir 'tools'
 $EnvFile = Join-Path $DataDir 'aisignx.env'
+$TlsDir = Join-Path $DataDir 'tls'
+$newEnvFile = -not (Test-Path -LiteralPath $EnvFile)
 $LogDir = Join-Path $DataDir 'logs'
 # Written by setup-nginx.ps1; its "listen <port> ssl" line gives the HTTPS port for the setup links.
 $NginxConf = Join-Path $DataDir 'nginx\app\conf\nginx.conf'
@@ -119,6 +130,8 @@ function Remove-NginxUpdateTask {
 }
 
 if ($Port -lt 1 -or $Port -gt 65535) { throw '-Port must be a number from 1 to 65535.' }
+if ($HttpsPort -lt 0 -or $HttpsPort -gt 65535 -or ($HttpsPort -and $HttpsPort -eq $Port)) { throw '-HttpsPort must be 0 (none) or a port from 1 to 65535 other than -Port.' }
+if ($Https) { $HttpsPort = 0 }   # nginx serves HTTPS (setup-nginx.ps1); no second HTTPS listener in the server
 # The folders end up inside '...' strings in the generated run-server.ps1 and setup-link.ps1.
 foreach ($p in @($InstallDir, $DataDir)) { if ($p.Contains("'")) { throw "The folder '$p' contains a ' character; choose another folder." } }
 
@@ -297,7 +310,7 @@ if (-not $NoService) {
     }
 }
 Do-It "create $InstallDir and $DataDir" {
-    New-Item -ItemType Directory -Force -Path $InstallDir, (Join-Path $DataDir 'instance'), (Join-Path $DataDir 'uploads'), (Join-Path $DataDir 'backups'), $LogDir | Out-Null
+    New-Item -ItemType Directory -Force -Path $InstallDir, (Join-Path $DataDir 'instance'), (Join-Path $DataDir 'uploads'), (Join-Path $DataDir 'backups'), $LogDir, $TlsDir | Out-Null
     # Before anything below reads the settings file as administrator.
     if (-not $NoService) { Protect-DataDir }
 }
@@ -367,6 +380,13 @@ Ok 'Packages installed'
 Step "Settings file $EnvFile"
 Do-It 'write the settings file if it does not exist' {
     if (-not (Test-Path $EnvFile)) {
+        # New installs serve HTTPS themselves (owner's decision); an existing settings file is never changed here.
+        $httpsLines = if ($HttpsPort) {
+            "# Built-in HTTPS with the server's own certificate authority (docs\https.md). Plain HTTP on port $Port then gives`r`n" +
+            "# other devices only the install link, checksum-checked downloads, /ca.crt and /healthz.`r`n" +
+            "# AISIGNX_LAN_HTTP=full lets screens use plain HTTP for everything.`r`n" +
+            "AISIGNX_HTTPS_PORT=$HttpsPort"
+        } else { '# AISIGNX_SECURE_COOKIES=1        # turn on when you serve over HTTPS (docs\https.md)' }
         @"
 # AiSignX server settings (see docs\deployment.md for every option). Restart the service after editing:
 #   Restart-ScheduledTask 'AiSignX Server'   (or stop and start it in Task Scheduler)
@@ -374,7 +394,7 @@ AISIGNX_INSTANCE_DIR=$DataDir\instance
 AISIGNX_UPLOAD_DIR=$DataDir\uploads
 AISIGNX_BACKUP_DIR=$DataDir\backups
 AISIGNX_LOG_DIR=$LogDir
-# AISIGNX_SECURE_COOKIES=1        # turn on when you serve over HTTPS (docs\https.md)
+$httpsLines
 # AISIGNX_MAX_UPLOAD_MB=2048
 "@ | Set-Content -Path $EnvFile -Encoding ASCII
         Write-Host '    Created' -ForegroundColor Green
@@ -385,6 +405,12 @@ function Get-EnvValue([string]$name) {
         if ($l -cmatch "^\s*$name\s*=\s*(.*?)\s*$") { return $Matches[1].Trim('"') }
     }
     return ''
+}
+function Get-BuiltinHttpsPort {
+    # The HTTPS port the server itself serves (AISIGNX_HTTPS_PORT), or 0. A dry run of a new install has no file yet.
+    $v = if (Test-Path -LiteralPath $EnvFile) { Get-EnvValue 'AISIGNX_HTTPS_PORT' } elseif ($newEnvFile) { "$HttpsPort" } else { '' }
+    if ($v -match '^\d{1,5}$' -and [int]$v -ge 1 -and [int]$v -le 65535) { return [int]$v }
+    return 0
 }
 function Set-EnvLine([string]$name, [string]$value) {
     # Replace the line NAME=... (or add it). The file is rewritten in place, so it keeps its permissions.
@@ -454,13 +480,38 @@ Ok 'Database is up to date'
 # --- The setup link -----------------------------------------------------------------------------------------------------
 # Until an admin exists the wizard answers only on this PC (http://localhost:<port>/setup/) or to a one-time link.
 function Get-SetupLinkArgs {
-    # Plain http on the server's port; with nginx in front (setup-nginx.ps1), https on nginx's port.
+    # With nginx in front (setup-nginx.ps1), https on nginx's port; with built-in HTTPS and restricted plain HTTP,
+    # https on that port (other PCs reach the wizard only there); else plain http on the server's port.
     if (Test-Path -LiteralPath $NginxConf) {
         $m = Select-String -LiteralPath $NginxConf -Pattern $ListenSsl | Select-Object -First 1
         if ($m) { return @('--https', '--port', $m.Matches[0].Groups[1].Value) }
     }
     if ($Https -and $DryRun) { return @('--https', '--port', '443') }   # nginx is not set up in a dry run
+    $hp = Get-BuiltinHttpsPort
+    if ($hp -and (Get-EnvValue 'AISIGNX_LAN_HTTP') -ne 'full') { return @('--https', '--port', "$hp") }
     return @('--port', "$Port")
+}
+function Get-MainIPv4 {
+    # The address of the interface with the default route (not a Hyper-V, WSL or Docker adapter).
+    try {
+        $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction Stop | Sort-Object { $_.RouteMetric + $_.InterfaceMetric } | Select-Object -First 1
+        $ip = Get-NetIPAddress -AddressFamily IPv4 -InterfaceIndex $route.InterfaceIndex -ErrorAction Stop | Where-Object { $_.IPAddress -notlike '169.254.*' } | Select-Object -First 1
+        if ($ip) { return $ip.IPAddress }
+    } catch { }
+    return $env:COMPUTERNAME
+}
+function Show-HttpsAddress([int]$hp) {
+    $suffix = if ($hp -eq 443) { '' } else { ":$hp" }
+    Ok "Open https://$(Get-MainIPv4)$suffix/ (HTTPS, certificate from this server's own certificate authority)."
+    $caFile = Join-Path $TlsDir 'ca.crt'
+    if (-not $DryRun -and (Test-Path -LiteralPath $caFile)) {
+        try {
+            $hex = (New-Object Security.Cryptography.X509Certificates.X509Certificate2 $caFile).GetCertHashString('SHA256')
+            Write-Host "    CA SHA-256 fingerprint: $((($hex -split '(..)') | Where-Object { $_ }) -join ':')"
+        } catch { Warn "Could not read $caFile ($($_.Exception.Message))." }
+    } else { Write-Host '    The CA fingerprint is on Admin > System > HTTPS once the server has started.' }
+    Write-Host '    Browsers warn until this PC or phone trusts the CA: System > HTTPS has the file and one-line commands.'
+    Write-Host "    Other devices get only the install link, downloads, /ca.crt and /healthz over http://<this PC>:$Port."
 }
 function Show-SetupLink {
     Step 'Finish setup'
@@ -522,8 +573,12 @@ Get-Content -LiteralPath '$EnvFile' | ForEach-Object {
         [Environment]::SetEnvironmentVariable(`$Matches[1], `$Matches[2].Trim('"'), 'Process')
     }
 }
-# With nginx in front (setup-nginx.ps1) the links use HTTPS on nginx's port.
+# With nginx in front (setup-nginx.ps1) the links use HTTPS on nginx's port; with built-in HTTPS
+# (AISIGNX_HTTPS_PORT) and restricted plain HTTP, HTTPS on that port.
 `$linkArgs = @('--port', '$Port')
+if (`$env:AISIGNX_HTTPS_PORT -match '^\d{1,5}$' -and [int]`$env:AISIGNX_HTTPS_PORT -gt 0 -and `$env:AISIGNX_LAN_HTTP -ne 'full') {
+    `$linkArgs = @('--https', '--port', `$env:AISIGNX_HTTPS_PORT)
+}
 if (Test-Path -LiteralPath '$NginxConf') {
     `$m = Select-String -LiteralPath '$NginxConf' -Pattern '$ListenSsl' | Select-Object -First 1
     if (`$m) { `$linkArgs = @('--https', '--port', `$m.Matches[0].Groups[1].Value) }
@@ -542,10 +597,12 @@ Do-It "register the scheduled task '$TaskName' (runs at start-up as LOCAL SERVIC
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Settings $settings -Principal $taskPrincipal `
         -Description 'AiSignX digital signage server' -Force | Out-Null
 }
+$builtinHttps = Get-BuiltinHttpsPort
+$fwPorts = @($Port) + @($builtinHttps | Where-Object { $_ })
 if (-not $NoFirewall) {
-    Do-It "allow inbound TCP $Port on private and domain networks" {
+    Do-It "allow inbound TCP $($fwPorts -join ', ') on private and domain networks" {
         Get-NetFirewallRule -DisplayName $RuleName -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-        New-NetFirewallRule -DisplayName $RuleName -Direction Inbound -Protocol TCP -LocalPort $Port -Action Allow -Profile Private, Domain | Out-Null
+        New-NetFirewallRule -DisplayName $RuleName -Direction Inbound -Protocol TCP -LocalPort ($fwPorts | ForEach-Object { "$_" }) -Action Allow -Profile Private, Domain | Out-Null
     }
 }
 if (-not $NoStart) {
@@ -564,6 +621,7 @@ if (-not $NoStart) {
 Step 'Done'
 Ok 'AiSignX is installed and will start with this computer.'
 Write-Host "    Settings: $EnvFile    Data: $DataDir    Log: $LogDir\service.log"
+if ($builtinHttps -and -not $Https) { Show-HttpsAddress $builtinHttps }
 if ($Https) {
     Step 'HTTPS with nginx'
     & (Join-Path $PSScriptRoot 'setup-nginx.ps1') -InstallDir $InstallDir -DataDir $DataDir -Port $Port $(if ($DryRun) { '-DryRun' })

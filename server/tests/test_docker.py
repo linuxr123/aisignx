@@ -67,13 +67,14 @@ def test_dockerfile_contract():
     assert "COPY server/ /app/" in text
     assert re.search(r"useradd --uid 1000\b.* aisignx", text)
     assert re.search(r"^USER aisignx$", text, re.M)
-    assert "VOLUME /data" in text and "EXPOSE 5000" in text
+    assert "VOLUME /data" in text and "EXPOSE 5000 8443" in text
     assert "http://127.0.0.1:5000/healthz" in text
     assert 'ENTRYPOINT ["tini", "--", "/app/docker/entrypoint.sh"]' in text
     expected_env = {
         "AISIGNX_INSTANCE_DIR": "/data/instance", "AISIGNX_UPLOAD_DIR": "/data/uploads",
         "AISIGNX_BACKUP_DIR": "/data/backups", "AISIGNX_LOG_DIR": "/data/logs",
         "AISIGNX_BROWSER": "/usr/bin/chromium", "AISIGNX_BROWSER_NO_SANDBOX": "1",
+        "AISIGNX_TLS_DIR": "/data/tls", "AISIGNX_HTTP_PORT": "5000", "AISIGNX_HTTPS_PORT": "8443",
         "PYTHONUNBUFFERED": "1",
     }
     for key, value in expected_env.items():
@@ -95,17 +96,20 @@ def test_entrypoint_script():
     text = raw.decode("utf-8")
     assert text.startswith("#!/bin/sh\n")
     for var in ("AISIGNX_INSTANCE_DIR", "AISIGNX_UPLOAD_DIR", "AISIGNX_BACKUP_DIR",
-                "AISIGNX_LOG_DIR"):
+                "AISIGNX_LOG_DIR", "AISIGNX_TLS_DIR"):
         assert f'"${var}"' in text
-    upgrade = text.index("flask --app wsgi db upgrade")
-    serve = text.index("exec flask --app wsgi serve --host 0.0.0.0 --port 5000")
-    assert upgrade < serve
+    # The same start as the Windows and Linux service: migrations, the CA and certificate in /data/tls, the
+    # https setup link, then cheroot with HTTPS and restricted plain HTTP (ports from the image's environment).
+    assert text.rstrip().endswith("exec python -m aisignx.service_entry --host 0.0.0.0")
+    assert 'chmod 700 "$AISIGNX_TLS_DIR"' in text and "AISIGNX_TLS_NAMES" in text
+    assert "waitress" not in text and "flask --app wsgi serve" not in text
 
 
 def test_compose_file():
     text = _read("docker-compose.yml")
     assert "aisignx-data:/data" in text
-    assert '"5000:5000"' in text
+    assert '"5000:5000"' in text and '"8443:8443"' in text
+    assert "AISIGNX_TLS_NAMES: ${AISIGNX_TLS_NAMES:-}" in text
     assert "restart: unless-stopped" in text
     assert "AISIGNX_SECRET_KEY: ${AISIGNX_SECRET_KEY:-}" in text
     assert "one replica only" in text.lower()
@@ -120,6 +124,7 @@ def test_caddyfile_points_at_service():
     assert "reverse_proxy aisignx:5000" in text
     assert "tls internal" in text
     assert "AISIGNX_PROXY_HOPS=1" in text
+    assert "restricted" in text                                   # why Caddy still reaches the whole app on 5000
 
 
 def test_dockerignore_keeps_secrets_and_data_out():
@@ -159,3 +164,83 @@ def test_https_doc_covers_the_essentials():
         assert needle in text, needle
     deployment = _read("docs/deployment.md")
     assert "(https.md)" in deployment and "proxy_pass" not in deployment
+
+
+def test_service_entry_prints_setup_links_for_the_tls_names(app, monkeypatch):
+    """In Docker the container's own address is no use to another PC: the setup link names AISIGNX_TLS_NAMES."""
+    from aisignx import service_entry
+    from aisignx.https import ca
+    from aisignx.setup import cli as setup_cli
+
+    seen = {}
+    monkeypatch.setattr(ca, "prepare", lambda folder, names=None, echo=None: "issued")
+    monkeypatch.setattr(setup_cli, "make_and_print_link",
+                        lambda port, https, hosts, by, echo=None: seen.update(port=port, https=https, hosts=hosts))
+    app.config["TLS_NAMES"] = ["192.168.1.60"]
+    service_entry.prepare(app, 5000, 8443, echo=lambda *a: None)
+    assert seen == {"port": 8443, "https": True, "hosts": ["192.168.1.60"]}
+
+
+def test_tls_names_env(monkeypatch, tmp_path):
+    monkeypatch.setenv("AISIGNX_SECRET_KEY", "test-only")
+    monkeypatch.setenv("AISIGNX_TLS_NAMES", "192.168.1.60, signs.lan")
+    assert config_module.build_config(str(tmp_path))["TLS_NAMES"] == ["192.168.1.60", "signs.lan"]
+    monkeypatch.delenv("AISIGNX_TLS_NAMES")
+    assert config_module.build_config(str(tmp_path))["TLS_NAMES"] == []
+
+
+def _real_bash():
+    import os
+    import shutil
+    found = shutil.which("bash")
+    if found and "system32" not in found.lower():
+        return found
+    git = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe"
+    return str(git) if git.is_file() else None
+
+
+@pytest.mark.skipif(not _real_bash(), reason="needs bash (not the WSL launcher)")
+@pytest.mark.parametrize("had, preset, expect", [
+    ("", "", "restricted"),               # a new install: port 5000 is restricted
+    ("db", "", "full"),                   # upgraded from plain HTTP: its paired screens keep working
+    ("secret", "", "full"),               # the same with Postgres (AISIGNX_DATABASE_URL): no aisignx.db
+    ("upload", "", "full"),               # only uploaded files (a secret key from the environment)
+    ("db", "restricted", "restricted"),   # the admin's choice wins
+    ("pg-backup", "", "full"),            # Postgres, the secret key from the environment: a backup is there
+    ("pg-log", "", "full"),               # the same, found by a log file
+    ("pg-empty", "", "restricted"),       # Postgres and empty backups and logs folders: a new install
+    ("sqlite-log", "", "restricted"),     # a log file alone is no install when the database is SQLite (no db file)
+])
+def test_entrypoint_keeps_plain_http_for_an_upgraded_install(tmp_path, had, preset, expect):
+    """Runs docker/entrypoint.sh with a stand-in for python that prints what it would start with."""
+    data = tmp_path / "data"
+    (data / "instance").mkdir(parents=True)
+    (data / "uploads" / "thumbs").mkdir(parents=True)       # empty folders alone are not an install
+    if had == "db":
+        (data / "instance" / "aisignx.db").write_bytes(b"")
+    elif had == "secret":
+        (data / "instance" / "secret_key").write_bytes(b"x")
+    elif had == "upload":
+        (data / "uploads" / "thumbs" / "a.jpg").write_bytes(b"x")
+    (data / "backups").mkdir()
+    (data / "logs").mkdir()
+    if had == "pg-backup":
+        (data / "backups" / "aisignx-backup.zip").write_bytes(b"x")
+    elif had in ("pg-log", "sqlite-log"):
+        (data / "logs" / "aisignx.log").write_bytes(b"x")
+    db_url = {"pg-backup": "postgresql://db/aisignx", "pg-log": "postgresql+psycopg://db/aisignx",
+              "pg-empty": "postgresql://db/aisignx", "sqlite-log": "sqlite:////data/instance/aisignx.db"}.get(had, "")
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    (fake / "python").write_bytes(b'#!/bin/sh\necho "LAN_HTTP=${AISIGNX_LAN_HTTP:-restricted} ARGS=$*"\n')
+    script = tmp_path / "entrypoint.sh"
+    script.write_bytes((ROOT / "docker" / "entrypoint.sh").read_bytes().replace(b"cd /app\n", b""))
+    env = {"PATH": f"{fake.as_posix()}:/usr/bin:/bin", "AISIGNX_INSTANCE_DIR": (data / "instance").as_posix(),
+           "AISIGNX_UPLOAD_DIR": (data / "uploads").as_posix(), "AISIGNX_BACKUP_DIR": (data / "backups").as_posix(),
+           "AISIGNX_LOG_DIR": (data / "logs").as_posix(), "AISIGNX_TLS_DIR": (data / "tls").as_posix(),
+           "AISIGNX_LAN_HTTP": preset, "AISIGNX_TLS_NAMES": "192.168.1.60", "AISIGNX_DATABASE_URL": db_url}
+    for _ in range(2):                    # the second start (the TLS folder now exists) decides the same way
+        r = subprocess.run([_real_bash(), script.as_posix()], capture_output=True, text=True, timeout=60, env=env)
+        assert r.returncode == 0, r.stderr
+        assert f"LAN_HTTP={expect} ARGS=-m aisignx.service_entry --host 0.0.0.0" in r.stdout
+        assert (data / "tls").is_dir()

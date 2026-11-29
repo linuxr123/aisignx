@@ -1,10 +1,11 @@
 """Build the Android Enterprise provisioning QR for a factory-reset device (docs/android-kiosk.md).
 
 On a reset device, tapping the welcome screen six times opens a QR scanner. The code carries: where to
-download the AiSignX app (this server, with a time-limited link), the SHA-256 of that file (the device
-refuses a different one), which component to make the device owner, optional Wi-Fi, and an extras bundle for
-the app itself: this server's address and a one-time pairing secret, so the screen appears in the admin
-already paired.
+download the AiSignX app (a public HTTPS copy such as GitHub Releases, checked on the Downloads page; plain
+HTTP on the LAN only when the admin ticks "no internet"), the SHA-256 of that file (the device refuses a
+different one), which component to make the device owner, optional Wi-Fi, and an extras bundle for the app
+itself: this server's HTTPS address, its CA fingerprint (ca_sha256) and where /ca.crt is on plain HTTP
+(ca_url), and a one-time pairing secret, so the screen appears in the admin already paired.
 """
 import base64
 import hashlib
@@ -24,6 +25,7 @@ RECEIVER = "com.aisignx.player.AisignxDeviceAdminReceiver"
 LINK_MAX_AGE_S = 3 * 86400
 _EXTRA = "android.app.extra.PROVISIONING_"
 _HOST_OK = re.compile(r"^https?://[A-Za-z0-9.\-\[\]:]+$")  # no path: the apps reject one
+_DOWNLOAD_OK = re.compile(r"^https?://[A-Za-z0-9.\-\[\]:]+/[A-Za-z0-9._~/%+=?&-]*$")
 
 
 def detect_package(path: Path) -> str | None:
@@ -55,10 +57,14 @@ def _pair_serializer() -> URLSafeTimedSerializer:
     return URLSafeTimedSerializer(current_app.config["SECRET_KEY"], salt="provision-pair-link")
 
 
-def pair_token(pairing_secret: str, download_id: int) -> str:
+def pair_token(pairing_secret: str, download_id: int, plain_http: bool = False) -> str:
     """The link token of the "install as an app" QR code (a phone that is not factory reset): it names the pairing
-    secret and the app file. Signed and time-limited, like the app download link."""
-    return _pair_serializer().dumps({"s": pairing_secret, "d": int(download_id)})
+    secret and the app file, and "h" when the admin allowed the app download over plain HTTP on the LAN (a site
+    without internet). Signed and time-limited, like the app download link."""
+    data = {"s": pairing_secret, "d": int(download_id)}
+    if plain_http:
+        data["h"] = 1
+    return _pair_serializer().dumps(data)
 
 
 def read_pair_token(token: str, max_age: int):
@@ -70,12 +76,28 @@ def read_pair_token(token: str, max_age: int):
     return data if ok else None
 
 
-def app_link(base_url: str, pairing_secret: str) -> str:
-    """The link the landing page's button opens in the app (scheme registered by the Android app)."""
+def app_link(base_url: str, pairing_secret: str, ca_sha256: str | None = None, ca_url: str | None = None) -> str:
+    """The link the landing page's button opens in the app (scheme registered by the Android app). "ca" is the CA
+    fingerprint the app checks /ca.crt against (provision/trust.py), "ca_url" where to fetch it over plain HTTP."""
     from urllib.parse import urlencode
 
-    return "aisignx://pair?" + urlencode({"server": base_url, "secret": pairing_secret,
-                                          "key": signing.public_key_b64()})
+    query = {"server": base_url, "secret": pairing_secret, "key": signing.public_key_b64()}
+    if ca_sha256:
+        query["ca"] = ca_sha256
+        if ca_url:
+            query["ca_url"] = ca_url
+    return "aisignx://pair?" + urlencode(query)
+
+
+def public_apk_url(download) -> str | None:
+    """The checked public HTTPS copy of the app (downloads/mirror.py), or None."""
+    url = getattr(download, "public_url", None) or None
+    return url if url and url.startswith("https://") else None
+
+
+def lan_apk_url(plain_base: str, download) -> str:
+    """The time-limited link to the app on this server (open on restricted plain HTTP; checked by its checksum)."""
+    return f"{plain_base.rstrip('/')}{url_for('provision.apk', token=apk_token(download.id))}"
 
 
 def read_token(token: str):
@@ -107,17 +129,30 @@ def checksum_b64url(sha256_hex: str) -> str:
 
 
 def build_payload(*, base_url: str, download, package: str, pairing_secret: str, wifi: dict | None,
-                  timezone: str | None) -> dict:
-    link = f"{base_url}{url_for('provision.apk', token=apk_token(download.id, download.sha256))}"
+                  timezone: str | None, download_url: str, ca_sha256: str | None = None,
+                  ca_url: str | None = None, ca_device_wide: bool = False) -> dict:
+    """The QR payload. `download_url` is where Android's own setup fetches the app: the public HTTPS copy, or (a
+    site without internet, the admin's explicit choice) the plain-HTTP link on the LAN. Either way the device checks
+    it against the checksum here. The extras carry the HTTPS address, the CA fingerprint and where the CA is.
+    "ca_device_wide": true (only when the admin ticked it) asks the app to install the CA for the whole tablet:
+    Android's own verifier ignores the CA's name constraints, so that is never the default."""
+    if not _DOWNLOAD_OK.match(download_url or ""):
+        raise ValueError("bad download address")
+    # command_key: the apps pin it now, so the first contact cannot be tampered with.
+    extras = {"server_url": base_url, "pairing_secret": pairing_secret, "command_key": signing.public_key_b64()}
+    if ca_sha256:
+        extras["ca_sha256"] = ca_sha256
+        if ca_url:
+            extras["ca_url"] = ca_url
+        if ca_device_wide:
+            extras["ca_device_wide"] = True
     payload = {
         f"{_EXTRA}DEVICE_ADMIN_COMPONENT_NAME": f"{package}/{RECEIVER}",
-        f"{_EXTRA}DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": link,
+        f"{_EXTRA}DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION": download_url,
         f"{_EXTRA}DEVICE_ADMIN_PACKAGE_CHECKSUM": checksum_b64url(download.sha256),
         f"{_EXTRA}SKIP_ENCRYPTION": True,
         f"{_EXTRA}LEAVE_ALL_SYSTEM_APPS_ENABLED": True,
-        # command_key: the apps pin it now, so the first contact over plain http cannot be tampered with.
-        f"{_EXTRA}ADMIN_EXTRAS_BUNDLE": {"server_url": base_url, "pairing_secret": pairing_secret,
-                                         "command_key": signing.public_key_b64()},
+        f"{_EXTRA}ADMIN_EXTRAS_BUNDLE": extras,
     }
     if timezone:
         payload[f"{_EXTRA}TIME_ZONE"] = timezone

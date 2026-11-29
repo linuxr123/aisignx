@@ -84,7 +84,8 @@ def test_payload_has_what_android_needs(app):
         row = db.session.get(Download, did)
         p = service.build_payload(base_url="http://192.168.1.50:5000", download=row, package="com.aisignx.player",
                                   pairing_secret="SECRET", wifi={"ssid": "Office", "security": "WPA", "password": "pw"},
-                                  timezone="America/New_York")
+                                  timezone="America/New_York",
+                                  download_url=service.lan_apk_url("http://192.168.1.50:5000", row))
     k = "android.app.extra.PROVISIONING_"
     assert p[k + "DEVICE_ADMIN_COMPONENT_NAME"] == "com.aisignx.player/com.aisignx.player.AisignxDeviceAdminReceiver"
     assert p[k + "DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION"].startswith("http://192.168.1.50:5000/provision/apk/")
@@ -108,7 +109,8 @@ def test_open_wifi_sends_no_password(app):
     with app.test_request_context():
         p = service.build_payload(base_url="http://x:1", download=db.session.get(Download, did),
                                   package="com.aisignx.player", pairing_secret="s",
-                                  wifi={"ssid": "Guest", "security": "NONE", "password": "ignored"}, timezone=None)
+                                  wifi={"ssid": "Guest", "security": "NONE", "password": "ignored"}, timezone=None,
+                                  download_url="https://github.com/o/r/releases/download/v1/a.apk")
     assert "android.app.extra.PROVISIONING_WIFI_PASSWORD" not in p
 
 
@@ -143,7 +145,8 @@ def test_qr_creates_a_preapproved_display_that_the_device_can_claim(app, configu
     _download(app)
     r = admin.post("/provision/android", data={
         "csrf_token": _csrf(admin), "name": "Lobby tablet", "playlist": "0", "server_url": "http://192.168.1.50:5000",
-        "lock": "y", "manage": "y", "wifi_ssid": "Office", "wifi_security": "WPA", "wifi_password": "pw"})
+        "lock": "y", "manage": "y", "wifi_ssid": "Office", "wifi_security": "WPA", "wifi_password": "pw",
+        "plain_http": "y"})
     assert r.status_code == 200 and b"<svg" in r.data and b"QR code for a factory-reset device" in r.data
     with app.app_context():
         d = Display.query.filter_by(name="Lobby tablet").one()
@@ -181,7 +184,7 @@ def test_install_link_is_public_short_expires_and_admin_made(app, configured, ad
     assert "Make an install link" in page and "/get/" not in page
     assert client.post("/provision/install-link").status_code in (302, 400, 401)       # not without a login
     token = re.search(r'name="csrf_token"[^>]*value="([^"]+)"', page).group(1)
-    assert admin.post("/provision/install-link", data={"csrf_token": token}).status_code == 302
+    assert admin.post("/provision/install-link", data={"csrf_token": token, "plain_http": "y"}).status_code == 302
     page = admin.get("/provision/android").get_data(as_text=True)
     code = re.search(r"/get/([A-Z0-9]{8})", page).group(1)
     got = client.get(f"/get/{code}")                                                    # no login needed
@@ -192,7 +195,7 @@ def test_install_link_is_public_short_expires_and_admin_made(app, configured, ad
     href = re.search(r'href="(/provision/apk/[^"]+)"', got.get_data(as_text=True)).group(1)
     assert client.get(href).status_code == 200                                         # and the download itself works
     # a new link replaces the old one
-    admin.post("/provision/install-link", data={"csrf_token": token})
+    admin.post("/provision/install-link", data={"csrf_token": token, "plain_http": "y"})
     assert client.get(f"/get/{code}").status_code == 404
     # expiry
     from aisignx.models import Setting
@@ -271,7 +274,7 @@ def test_qr_to_install_as_an_app_opens_a_page_that_pairs_a_phone_that_is_not_res
     _download(app)
     r = admin.post("/provision/android", data={
         "csrf_token": _csrf(admin), "name": "My phone", "playlist": "0", "server_url": "http://192.168.1.50:5000",
-        "wifi_security": "WPA", "mode": "app"})
+        "wifi_security": "WPA", "mode": "app", "plain_http": "y"})
     assert r.status_code == 200 and b"<svg" in r.data and b"QR code to install as an app" in r.data
     assert b"QR code for a factory-reset device (managed kiosk)" not in r.data
     with app.app_context():
@@ -286,7 +289,7 @@ def test_qr_to_install_as_an_app_opens_a_page_that_pairs_a_phone_that_is_not_res
         from aisignx.displays import pairing
         disp, secret = pairing.preapprove("Landing", None, 3600)
         db.session.commit()
-        token = svc.pair_token(secret, dl.id)
+        token = svc.pair_token(secret, dl.id, True)
     page = client.get(f"/get/p/{token}", base_url="http://192.168.1.50:5000")
     assert page.status_code == 200 and b"Open AiSignX and pair" in page.data
     assert page.headers["Cache-Control"] == "no-store" and page.headers["Referrer-Policy"] == "no-referrer"
@@ -301,7 +304,7 @@ def test_qr_to_install_as_an_app_opens_a_page_that_pairs_a_phone_that_is_not_res
 def test_the_public_install_pages_explain_the_phones_warnings(app, configured, client, admin):
     """A phone says "insecure download", "unknown apps" and "blocked by Play Protect" for an app from the server: the pages say what to press."""
     _download(app)
-    code_page = admin.post("/provision/install-link", data={"csrf_token": _csrf(admin)}, follow_redirects=True)
+    code_page = admin.post("/provision/install-link", data={"csrf_token": _csrf(admin), "plain_http": "y"}, follow_redirects=True)
     from aisignx.models import Setting
     with app.app_context():
         code = Setting.get("install_link.code")

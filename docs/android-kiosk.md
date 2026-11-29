@@ -48,11 +48,42 @@ other makers are untested; the notes below say what is confirmed and what is not
    applies the lockdown within a minute.
 
 The server address in the QR code must be reachable from the tablet: use the server's LAN
-address, not `localhost`. Plain `http://` on a LAN works (the tablet checks the download
-against a checksum). For `https://` the certificate must be one the tablet trusts; a
-self-signed certificate cannot be accepted without a person, so the player then starts with
-its normal pairing code and you pair it in the admin as usual (and trust the certificate in
-the app's setup). Other TLS errors, and a certificate that looks "not yet valid" because the reset tablet's
+address, not `localhost`. The page fills in the server's **HTTPS** address (`https://<LAN IP>:8443`)
+when the server serves HTTPS itself.
+
+**Where the tablet gets the app.** Android's own setup downloads the app before any AiSignX code runs,
+so it cannot trust this server's certificate yet. The QR code therefore points at a **public HTTPS
+copy** of the same file, such as the APK on the project's GitHub Releases page
+(`https://github.com/linuxr123/aisignx/releases/download/<tag>/<file>`). Add that address next to
+the app on the **Downloads** page: the server downloads it once and keeps it only when its size and
+SHA-256 match the uploaded file. The tablet checks the checksum in the QR code again. Without a public
+copy the page refuses to make the code, unless you tick **This site has no internet: use plain HTTP on
+the LAN** (off by default). The app then comes from this server over plain HTTP on port 5000, still
+checked against the checksum.
+
+**How the app trusts the server.** The QR code's extras carry the HTTPS address (`server_url`), the
+SHA-256 fingerprint of this server's own certificate authority (`ca_sha256`, 64 lower-case hex
+characters), next to the pairing secret and the command key. The app (version 3.0.13) downloads the
+CA from `<server address>/ca.crt`, then from `http://<same host>:5000/ca.crt`, and keeps it only when
+the fingerprint matches. The extras also carry `ca_url`; the app does not use it. Once paired, the app
+reads the CA from its manifest (not from the heartbeat answer).
+
+By default only the AiSignX app trusts the CA. Android's own certificate check ignores the CA's limits
+(local DNS names only, see [https.md](https.md#what-the-ca-may-vouch-for)), so the app checks them
+itself. To let Chrome and other apps on the tablet trust this server too, tick **Also trust this server
+in Chrome and other apps on the tablet** on the QR page (off by default; kiosk code only). The QR extras
+then carry `"ca_device_wide": true`, and the app, as Device Owner, installs the CA for the whole tablet.
+Android does not limit it to local names there, so tick it only for tablets you manage. A CA made by an
+older version has no limit at all. The checkbox, the extra and the app's parsing of it are unit-tested; no
+tablet has installed the CA this way yet.
+
+An address on another port (Caddy or nginx with its own certificate) gets no fingerprint. An address
+that the HTTPS certificate does not name gets no QR code: the page shows **Issue again with these
+addresses** first. This is unit-tested only (server and app); no tablet has scanned such a code yet.
+
+A self-signed certificate that the CA did not issue cannot be accepted without a person, so the
+player then starts with its normal pairing code and you pair it in the admin as usual (and trust the
+certificate in the app's setup). Other TLS errors, and a certificate that looks "not yet valid" because the reset tablet's
 clock is still wrong, are retried. If the set-up has not finished after 10 minutes (wrong address, server
 down), or if you tap the "Setting up this screen" text 7 times quickly and confirm, the app forgets the QR
 address and opens the normal setup screen (where **Remove Device Owner** is also available).

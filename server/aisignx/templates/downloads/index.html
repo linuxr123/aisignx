@@ -34,7 +34,27 @@
       {% for d in items %}
         <tr>
           <td><a href="{{ url_for('downloads.get', download_id=d.id) }}" download>{{ d.filename }}</a>
-            {% if d.notes %}<div class="small text-secondary">{{ d.notes }}</div>{% endif %}</td>
+            {% if d.notes %}<div class="small text-secondary">{{ d.notes }}</div>{% endif %}
+            {% if d.kind == "android-player" %}
+            <div class="small mt-1">
+              {% if d.public_url %}
+              <span class="text-success">Public HTTPS copy, checked {{ d.public_url_checked_at|localtime }}:</span>
+              <a class="text-break" href="{{ d.public_url }}" rel="noopener noreferrer">{{ d.public_url }}</a>
+              <span class="text-secondary">(empty the field and save to remove it)</span>
+              {% else %}
+              <span class="text-secondary">No public HTTPS copy: QR codes and install links need one (or the plain-HTTP option).</span>
+              {% endif %}
+            </div>
+            {% if can_manage %}
+            <form method="post" action="{{ url_for('downloads.public_url', download_id=d.id) }}" class="d-flex flex-wrap gap-2 mt-1">
+              {{ mirror_form.csrf_token }}
+              <input class="form-control form-control-sm" style="max-width: 32rem" type="url" name="public_url" maxlength="500"
+                     value="{{ d.public_url or '' }}" aria-label="Public HTTPS address of {{ d.filename }}"
+                     placeholder="https://github.com/linuxr123/aisignx/releases/download/v3.0.13/{{ d.filename }}">
+              <button class="btn btn-sm btn-outline-primary" type="submit">Check and save</button>
+            </form>
+            {% endif %}
+            {% endif %}</td>
           <td>{{ d.version or "-" }}</td>
           <td class="text-nowrap">{{ (d.size / 1048576)|round(1) }} MB</td>
           <td class="small text-nowrap">{{ d.created_at|localtime }}{% if d.uploaded_by %}<br><span class="text-secondary">{{ d.uploaded_by }}</span>{% endif %}</td>
@@ -76,6 +96,19 @@
         {{ upload_form.notes(class="form-control") }}</div>
       <div class="col-12"><button class="btn btn-primary" type="submit">Upload</button>
         <span class="text-secondary small ms-2">The kind is detected from the file name. Allowed: exe, msi, zip, apk, pdf, cer and a few more, up to the server's upload limit.</span></div>
+    </form>
+  </div>
+</div>
+
+<div class="card mt-3" id="public-copies">
+  <div class="card-header fw-semibold">Public HTTPS copies of the Android app</div>
+  <div class="card-body">
+    <p class="small text-secondary">A new tablet downloads the app before it trusts this server. So the QR code and the install link use a public HTTPS copy of the same file, for example the file on the project's GitHub Releases page. Paste its address next to the Android app above. The server downloads it once and saves it only if the size and SHA-256 match the file here. The tablet checks the SHA-256 again.</p>
+    <form method="post" action="{{ url_for('downloads.public_url_hosts') }}" class="row g-2 align-items-end">
+      {{ hosts_form.csrf_token }}
+      <div class="col-md-9"><label class="form-label small" for="hosts">{{ hosts_form.hosts.label.text }} (https only, also for redirects)</label>
+        {{ hosts_form.hosts(class="form-control form-control-sm") }}</div>
+      <div class="col-md-3"><button class="btn btn-sm btn-outline-secondary" type="submit">Save hosts</button></div>
     </form>
   </div>
 </div>

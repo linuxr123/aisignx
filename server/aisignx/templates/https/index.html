@@ -19,6 +19,7 @@
     <dt class="col-sm-3">Valid until</dt><dd class="col-sm-9">{{ ca.not_after.strftime("%Y-%m-%d") }}</dd>
     <dt class="col-sm-3">SHA-256</dt><dd class="col-sm-9"><code class="small text-break" id="ca-fp">{{ ca.fingerprint_text }}</code></dd>
     <dt class="col-sm-3">Short form</dt><dd class="col-sm-9"><code id="ca-fp-short">{{ ca.short }}</code></dd>
+    <dt class="col-sm-3">May vouch for</dt><dd class="col-sm-9" id="ca-scope">{% if ca.limited %}Only local DNS names: <code>{{ ca.domains|join(", ") }}</code> (and names under them). Windows, OpenSSL and Electron refuse any other DNS name from it. IP addresses are not limited in the CA (Electron refuses such a limit); this server issues only for private ones.{% else %}Any name: this CA was made by an older version, without name constraints. It keeps working. Trust it only on devices you manage.{% endif %}</dd>
     <dt class="col-sm-3">In use</dt><dd class="col-sm-9">{% if ca_issued %}Yes: the HTTPS certificate below is issued by this CA and renewed by itself.{% else %}No: the certificate below was not issued by this CA, so it stays in use (screens that pinned it keep working).{% endif %}</dd>
   </dl>
   <a class="btn btn-outline-primary mb-3" href="{{ url_for('https_ca.ca_certificate') }}">Download certificate</a>
@@ -28,6 +29,14 @@
   <p class="small mb-1">Linux (Debian, Ubuntu, Raspberry Pi OS):</p>
   <pre class="small bg-body-tertiary p-2 text-wrap text-break" id="trust-linux">{{ trust.linux }}</pre>
   <p class="small text-secondary mb-2">Android: Settings &gt; Security &gt; Encryption &amp; credentials &gt; Install a certificate &gt; CA certificate, with the file from <code>{{ trust.url }}</code>. Firefox keeps its own list (Settings &gt; Privacy &amp; Security &gt; Certificates).</p>
+  {% if ca_issued and missing %}
+  <div class="alert alert-secondary small mt-2 mb-0" id="ca-missing">
+    <p class="mb-1">Not in the certificate: <code>{{ missing|join(", ") }}</code>. The server does not renew for these by itself: they are often virtual network adapters (Hyper-V, WSL, Docker, a phone hotspot) whose addresses change at every start. It renews only when the host name or the main network address changes.</p>
+    <form method="post" action="{{ url_for('https.use_ca') }}" class="mb-0">{{ form.hidden_tag() }}
+      <button class="btn btn-sm btn-outline-secondary" type="submit" onclick="return confirm('Issue the certificate again with these addresses? Screens that pinned the current certificate stop connecting until they trust the CA.')">Issue again with these addresses</button>
+    </form>
+  </div>
+  {% endif %}
   {% if not ca_issued %}
   <form method="post" action="{{ url_for('https.use_ca') }}" class="mt-2">{{ form.hidden_tag() }}
     <label class="form-label small" for="ca-names">Extra host names (optional; this computer's names and addresses are always in it)</label>

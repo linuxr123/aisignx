@@ -1,7 +1,9 @@
 # AiSignX v3 server image.
 #   docker build -t aisignx .
-#   docker run -d -p 5000:5000 -v aisignx-data:/data aisignx
-# All data (database, secret key, uploads, backups, logs) lives in the /data volume.
+#   docker run -d -p 8443:8443 -p 5000:5000 -e AISIGNX_TLS_NAMES=<host LAN IP> -v aisignx-data:/data aisignx
+# HTTPS on 8443 with this install's own certificate authority (kept in /data/tls), and restricted
+# plain HTTP on 5000 (install links, checksum-checked downloads, /ca.crt, /healthz; the rest redirects).
+# All data (database, secret key, uploads, backups, logs, TLS files) lives in the /data volume.
 # There are no default credentials. Until an admin exists, the setup wizard opens only with the
 # one-time link the container prints at start (docker logs <container>).
 # See docs/docker.md.
@@ -33,6 +35,9 @@ ENV AISIGNX_INSTANCE_DIR=/data/instance \
     AISIGNX_UPLOAD_DIR=/data/uploads \
     AISIGNX_BACKUP_DIR=/data/backups \
     AISIGNX_LOG_DIR=/data/logs \
+    AISIGNX_TLS_DIR=/data/tls \
+    AISIGNX_HTTP_PORT=5000 \
+    AISIGNX_HTTPS_PORT=8443 \
     AISIGNX_BROWSER=/usr/bin/chromium \
     AISIGNX_BROWSER_NO_SANDBOX=1 \
     PYTHONUNBUFFERED=1 \
@@ -40,7 +45,7 @@ ENV AISIGNX_INSTANCE_DIR=/data/instance \
 
 USER aisignx
 VOLUME /data
-EXPOSE 5000
+EXPOSE 5000 8443
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
     CMD python -c "import urllib.request,sys; urllib.request.urlopen('http://127.0.0.1:5000/healthz', timeout=5)" || exit 1
