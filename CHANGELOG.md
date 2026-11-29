@@ -44,6 +44,27 @@ Done since the last plan: the device agent and watchdog, signed commands, the Wi
 ### Fixed 2026-11-14
 - Videos whose MP4 index is at the end of the file (e.g. "sample-10s") stalled on Android and Windows. Uploads are now rewritten with the index at the front (lossless), and the existing file was fixed.
 
+## Unreleased: The server's own CA, restricted plain HTTP (installer plan steps 8 and 8a)
+
+### Added
+- **The server's own certificate authority.** With an HTTPS port, the first start (`serve` or the service) makes a CA in
+  the TLS folder ("AiSignX <host name> CA", ECDSA P-256, 10 years; `ca.crt`, `ca.key`) and issues the HTTPS certificate
+  from it (397 days, for the host name, `name.local`, every non-loopback IPv4 address, `localhost` and `127.0.0.1`).
+  The background jobs renew it when fewer than 30 days are left or the computer has a new name or address, and the
+  listener uses the new one at once, with no restart. Private keys are owner-only (0600 on Linux; an access list with
+  the server's account, SYSTEM and Administrators on Windows). `GET /ca.crt` serves the public CA on both ports.
+  System > HTTPS shows the CA's SHA-256 fingerprint (full and a short form), a **Download certificate** button and
+  one-line commands that check the fingerprint and trust the CA on Windows (`Cert:\LocalMachine\Root`) and Linux.
+  **A certificate that is already there and was not issued by the CA wins** (bought, company CA, or the earlier
+  self-signed one): screens that pinned it keep working. **Use this server's CA** (or `flask --app wsgi https use-ca`)
+  switches once the apps trust the CA (planned, step 8c). Unit-tested only.
+- **Restricted plain HTTP.** With an HTTPS port, plain HTTP gives other devices only the install link, the
+  checksum-checked downloads for QR provisioning and the set-up scripts, `/ca.crt`, `/healthz` and static files, and
+  redirects everything else (307) to the same address on the HTTPS port. The server PC itself (loopback) gets
+  everything, so the setup wizard on `http://localhost:5000` works. `AISIGNX_LAN_HTTP=full` keeps full plain HTTP.
+  Cookies are Secure while plain HTTP is restricted (not on the server PC's own plain HTTP answers). Without an HTTPS
+  port nothing changes. Unit-tested only.
+
 ## Unreleased: Built-in HTTPS, service entry (installer plan steps 6-7)
 
 ### Changed

@@ -42,6 +42,29 @@ def self_signed(names, days, force):
     click.echo(f"  SHA-256 fingerprint: {certs.fingerprint_text(info['fingerprint'])}")
 
 
+@https_cli.command("use-ca")
+@click.option("--name", "names", multiple=True, help="Extra host name or IP address; this computer's own are always in it.")
+@with_appcontext
+def use_ca(names):
+    """Issue the HTTPS certificate from this server's own CA (made first if needed), replacing any other one."""
+    from . import ca
+
+    folder = tls_dir()
+    try:
+        extra = certs.clean_names(list(names)) if names else []
+        own = ca.server_names()
+        ca.ensure_server_certificate(folder, own + [n for n in extra if n not in own], replace=True)
+    except certs.CertError as e:
+        raise click.ClickException(str(e))
+    info, ca_info = certs.current(folder), ca.ca_info(folder)
+    audit.record("https.use_ca", detail={"names": info["names"]})
+    db.session.commit()
+    click.echo(f"Certificate from {ca_info['subject']} written to {folder}")
+    click.echo(f"  names: {', '.join(info['names'])}   valid until {info['not_after']:%Y-%m-%d}")
+    click.echo(f"  CA SHA-256 fingerprint: {ca_info['fingerprint_text']}")
+    click.echo("A running server loads it within 30 seconds.")
+
+
 @https_cli.command("import")
 @click.option("--cert", "cert_file", type=click.Path(exists=True, dir_okay=False, path_type=Path), required=True,
               help="PEM file with your certificate first, then the intermediate certificate(s).")
@@ -113,6 +136,12 @@ def status_cmd():
     click.echo(f"Valid until: {info['not_after']:%Y-%m-%d}  ({info['days_left']} days left)")
     click.echo(f"SHA-256    : {certs.fingerprint_text(info['fingerprint'])}")
     click.echo(f"Private key: {'present' if info['has_key'] else 'MISSING'}")
+    from . import ca
+
+    ca_info = ca.ca_info(tls_dir())
+    if ca_info:
+        click.echo(f"Own CA     : {ca_info['subject']}, valid until {ca_info['not_after']:%Y-%m-%d}")
+        click.echo(f"CA SHA-256 : {ca_info['fingerprint_text']}  ({ca_info['short']})")
 
 
 def register(app: Flask) -> None:

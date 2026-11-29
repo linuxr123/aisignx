@@ -5,7 +5,7 @@ from flask_wtf import FlaskForm
 from ..audit import service as audit
 from ..auth.decorators import admin_required
 from ..extensions import db
-from . import bp, certs, nginx, service
+from . import bp, ca, ca_bp, certs, nginx, service
 
 
 class Csrf(FlaskForm):
@@ -15,11 +15,55 @@ class Csrf(FlaskForm):
 def _page(**extra):
     info = certs.current(service.tls_dir())
     state = service.connection_state()
+    ca_info = ca.ca_info(service.tls_dir())
     ctx = {"info": info, "state": state, "notices": service.notices(info, state), "form": Csrf(),
            "names": service.suggested_names(info), "fingerprint": certs.fingerprint_text(info["fingerprint"]) if info else "",
-           "folder": service.tls_dir()}
+           "folder": service.tls_dir(), "ca": ca_info, "ca_issued": service.issued_by_ca(),
+           "trust": service.trust_commands(ca_info) if ca_info else None}
     ctx.update(extra)
     return render_template("https/index.html", **ctx)
+
+
+@ca_bp.route("/ca.crt")
+def ca_certificate():
+    """This server's public CA certificate (PEM), on both listeners and without a sign-in: devices download it to
+    trust the server, after comparing its fingerprint. Never the key."""
+    try:
+        data = (service.tls_dir() / ca.CA_CERT_FILE).read_bytes()
+    except OSError:
+        abort(404)
+    resp = Response(data, mimetype="application/x-x509-ca-cert")
+    resp.headers["Content-Disposition"] = 'attachment; filename="aisignx-ca.crt"'
+    resp.headers["Cache-Control"] = "no-cache"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
+
+
+@bp.route("/use-ca", methods=["POST"])
+@admin_required
+def use_ca():
+    """Replace server.crt with one from this server's CA (the switch, once the screens trust the CA)."""
+    if not Csrf().validate_on_submit():
+        abort(400)
+    try:
+        extra = certs.clean_names(request.form.get("names", "")) if (request.form.get("names") or "").strip() else []
+        names = ca.server_names()
+        ca.ensure_server_certificate(service.tls_dir(), names + [n for n in extra if n not in names], replace=True)
+    except certs.CertError as e:
+        flash(str(e), "danger")
+        return _page(), 400
+    _reload()
+    info = certs.current(service.tls_dir())
+    audit.record("https.use_ca", detail={"names": info["names"]})
+    db.session.commit()
+    flash("The HTTPS certificate is now issued by this server's CA. Screens that pinned the old certificate must trust the CA.", "success")
+    return redirect(url_for("https.index"))
+
+
+def _reload() -> None:
+    """The built-in HTTPS listener (if this process runs one) loads the new files now."""
+    from ..webserver import reload_all
+    reload_all()
 
 
 @bp.route("/")
@@ -42,7 +86,8 @@ def self_signed():
     certs.store(service.tls_dir(), chain, key)
     audit.record("https.self_signed", detail={"names": certs.describe(chain[0])["names"]})
     db.session.commit()
-    flash("A self-signed certificate was made. nginx picks it up when it is reloaded (setup-nginx does that by itself).", "success")
+    _reload()
+    flash("A self-signed certificate was made. The built-in HTTPS uses it at once; nginx when it is reloaded (setup-nginx does that by itself).", "success")
     return redirect(url_for("https.index"))
 
 
@@ -67,7 +112,8 @@ def import_cert():
     info = certs.describe(chain[0])
     audit.record("https.import", detail={"subject": info["subject"], "names": info["names"]})
     db.session.commit()
-    flash("The certificate was stored. nginx picks it up when it is reloaded (setup-nginx does that by itself).", "success")
+    _reload()
+    flash("The certificate was stored. The built-in HTTPS uses it at once; nginx when it is reloaded (setup-nginx does that by itself).", "success")
     for p in problems:
         flash(p, "warning")
     return redirect(url_for("https.index"))

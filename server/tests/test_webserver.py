@@ -229,11 +229,34 @@ def test_serve_options(app, captured, args, https_setting, expected):
     assert captured == [expected]
 
 
-def test_https_without_a_certificate_says_how_to_make_one(app, tmp_path):
+def test_https_without_a_certificate_makes_the_ca_and_one(app, tmp_path, monkeypatch):
+    from aisignx import jobs
+    from aisignx.player import ticker
+    from aisignx.https import ca
+
+    monkeypatch.setattr(jobs, "ensure_started", lambda app: None)
+    monkeypatch.setattr(ticker, "ensure_started", lambda app: None)
+    served = []
+    monkeypatch.setattr(webserver, "serve", lambda servers, tls=None: served.append((servers, tls)))
     app.config["TLS_DIR"] = str(tmp_path / "empty")
     result = app.test_cli_runner().invoke(args=["serve", "--https-port", "9443"])
-    assert result.exit_code != 0
-    assert "No certificate for HTTPS" in result.output and "https self-signed" in result.output
+    assert result.exit_code == 0, result.output
+    assert "Made this server's certificate authority" in result.output and "CA SHA-256 fingerprint" in result.output
+    servers, tls = served[0]
+    assert [s.label for s in servers] == ["http://0.0.0.0:5000", "https://0.0.0.0:9443"] and tls is not None
+    folder = tmp_path / "empty"
+    assert ca.is_ours(certs.load_chain((folder / certs.CERT_FILE).read_bytes())[0], ca.load_ca(folder)[0])
+    assert app.config["LISTENERS"] == {"http_port": 5000, "https_port": 9443, "restricted_http": True}
+    assert app.config["SESSION_COOKIE_SECURE"] and app.config["REMEMBER_COOKIE_SECURE"]
+
+
+def test_a_ca_that_does_not_load_stops_https(app, tmp_path):
+    folder = tmp_path / "broken"
+    folder.mkdir()
+    (folder / "ca.crt").write_text("not a certificate")
+    app.config["TLS_DIR"] = str(folder)
+    result = app.test_cli_runner().invoke(args=["serve", "--https-port", "9443"])
+    assert result.exit_code != 0 and "does not load" in result.output
 
 
 def test_waitress_refuses_https(app, tls_dir):

@@ -17,6 +17,9 @@ Secrets never live in this file. Supported variables:
     AISIGNX_HTTP_PORT     plain HTTP port for `serve` and the service (default: 5000; 0 = off)
     AISIGNX_HTTPS_PORT    HTTPS port for `serve` and the service, with the certificate in
                           AISIGNX_TLS_DIR (default: empty = no HTTPS listener)
+    AISIGNX_LAN_HTTP      with an HTTPS port: "restricted" (default) = plain HTTP gives other
+                          devices only the install link, checksum-checked downloads, /ca.crt and
+                          /healthz, and redirects the rest to HTTPS; "full" = everything, as before
     AISIGNX_PROXY_HOPS    number of reverse proxies in front of the app whose
                           X-Forwarded-* headers are trusted (default: 0 = none)
     AISIGNX_TRUSTED_PROXIES  addresses or networks those proxies connect from, or "*"
@@ -32,8 +35,8 @@ Operations (Phase 6). Everything below is per process: run one server process.
     AISIGNX_JOBS          "0" turns off the background jobs thread (alerts, backups,
                           retention, proof-of-play rollup) (default: on)
     AISIGNX_BACKUP_DIR    where backup archives are written (default: <instance parent>/backups)
-    AISIGNX_TLS_DIR       where the HTTPS certificate and key are kept, server.crt and server.key
-                          (default: <instance parent>/tls)
+    AISIGNX_TLS_DIR       where the HTTPS certificate and key are kept, server.crt and server.key,
+                          and this server's own CA, ca.crt and ca.key (default: <instance parent>/tls)
     AISIGNX_SMTP_PASSWORD password for the alert mail server; never stored in the database
     AISIGNX_LOGIN_MAX_PER_IP    failed sign-ins per IP address per window (default: 20)
     AISIGNX_LOGIN_MAX_PER_USER  failed sign-ins per user name per window (default: 5)
@@ -87,6 +90,16 @@ def _env_port(name: str, default: int | None) -> int | None:
     return int(value) or None
 
 
+def _env_choice(name: str, choices: tuple[str, ...], default: str) -> str:
+    """One of `choices` from the environment; empty means `default`. A bad value stops start-up."""
+    value = (os.environ.get(name) or "").strip().lower()
+    if not value:
+        return default
+    if value not in choices:
+        raise ValueError(f"{name} must be one of {', '.join(choices)}, not {value!r}.")
+    return value
+
+
 def load_secret_key(instance_path: str) -> str:
     """Return the secret key from env, or a persistent random key in instance/."""
     key = os.environ.get("AISIGNX_SECRET_KEY")
@@ -136,6 +149,7 @@ def build_config(instance_path: str) -> dict:
         "PAIRING_MAX_PENDING_PER_IP": 10,
         "HTTP_PORT": _env_port("AISIGNX_HTTP_PORT", 5000),     # None = no plain HTTP listener
         "HTTPS_PORT": _env_port("AISIGNX_HTTPS_PORT", None),   # None = no HTTPS listener
+        "LAN_HTTP": _env_choice("AISIGNX_LAN_HTTP", ("restricted", "full"), "restricted"),
         "PROXY_HOPS": int(os.environ.get("AISIGNX_PROXY_HOPS") or 0),
         "TRUSTED_PROXIES": (os.environ.get("AISIGNX_TRUSTED_PROXIES") or "").strip(),
         # Operations.

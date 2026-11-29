@@ -3,12 +3,40 @@
 {% block title %}HTTPS{% endblock %}
 {% block content %}
 <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
-  <h1 class="h3 mb-0">HTTPS with nginx</h1>
+  <h1 class="h3 mb-0">HTTPS</h1>
   <a class="btn btn-outline-secondary" href="{{ url_for('system.index') }}">System</a>
 </div>
-<p class="text-secondary">The web page and the screens should be reached over HTTPS: sign-in, pairing and the commands sent to the screens then cannot be read or changed on the network. AiSignX itself speaks plain HTTP; <strong>nginx</strong> sits in front, holds the certificate and passes the traffic on. Set it up with <code>scripts\setup-nginx.ps1</code> (Windows) or <code>scripts/setup-nginx.sh</code> (Linux); this page makes and checks the certificate and gives you the configuration. See <a href="https://github.com/linuxr123/aisignx/blob/v3/docs/https.md">docs/https.md</a>.</p>
+<p class="text-secondary">The web page and the screens should be reached over HTTPS: sign-in, pairing and the commands sent to the screens then cannot be read or changed on the network. AiSignX serves HTTPS itself when <code>AISIGNX_HTTPS_PORT</code> is set, with a certificate from <strong>its own certificate authority</strong> (below). nginx in front (<code>scripts\setup-nginx.ps1</code>, <code>scripts/setup-nginx.sh</code>) still works. See <a href="https://github.com/linuxr123/aisignx/blob/v3/docs/https.md">docs/https.md</a>.</p>
 
 {% for level, text in notices %}<div class="alert alert-{{ level }}">{{ text }}</div>{% endfor %}
+
+{% if ca %}
+<div class="card mb-4" style="max-width: 52rem"><div class="card-body">
+  <h2 class="h5">This server's certificate authority</h2>
+  <p class="small text-secondary">This server made its own certificate authority (CA). A PC or phone that trusts it trusts the server's HTTPS certificate, also after the certificate is renewed. Only the public certificate is offered; the CA key never leaves this server.</p>
+  <dl class="row mb-2">
+    <dt class="col-sm-3">Name</dt><dd class="col-sm-9">{{ ca.subject }}</dd>
+    <dt class="col-sm-3">Valid until</dt><dd class="col-sm-9">{{ ca.not_after.strftime("%Y-%m-%d") }}</dd>
+    <dt class="col-sm-3">SHA-256</dt><dd class="col-sm-9"><code class="small text-break" id="ca-fp">{{ ca.fingerprint_text }}</code></dd>
+    <dt class="col-sm-3">Short form</dt><dd class="col-sm-9"><code id="ca-fp-short">{{ ca.short }}</code></dd>
+    <dt class="col-sm-3">In use</dt><dd class="col-sm-9">{% if ca_issued %}Yes: the HTTPS certificate below is issued by this CA and renewed by itself.{% else %}No: the certificate below was not issued by this CA, so it stays in use (screens that pinned it keep working).{% endif %}</dd>
+  </dl>
+  <a class="btn btn-outline-primary mb-3" href="{{ url_for('https_ca.ca_certificate') }}">Download certificate</a>
+  <h3 class="h6">Trust it on a PC (checks the fingerprint first)</h3>
+  <p class="small mb-1">Windows, in PowerShell as administrator:</p>
+  <pre class="small bg-body-tertiary p-2 text-wrap text-break" id="trust-windows">{{ trust.windows }}</pre>
+  <p class="small mb-1">Linux (Debian, Ubuntu, Raspberry Pi OS):</p>
+  <pre class="small bg-body-tertiary p-2 text-wrap text-break" id="trust-linux">{{ trust.linux }}</pre>
+  <p class="small text-secondary mb-2">Android: Settings &gt; Security &gt; Encryption &amp; credentials &gt; Install a certificate &gt; CA certificate, with the file from <code>{{ trust.url }}</code>. Firefox keeps its own list (Settings &gt; Privacy &amp; Security &gt; Certificates).</p>
+  {% if not ca_issued %}
+  <form method="post" action="{{ url_for('https.use_ca') }}" class="mt-2">{{ form.hidden_tag() }}
+    <label class="form-label small" for="ca-names">Extra host names (optional; this computer's names and addresses are always in it)</label>
+    <input class="form-control mb-2" id="ca-names" name="names" placeholder="signs.example.lan">
+    <button class="btn btn-outline-warning" type="submit" onclick="return confirm('Replace the current certificate with one from this CA? Screens that pinned the current certificate stop connecting until they trust the CA.')">Use this server's CA</button>
+  </form>
+  {% endif %}
+</div></div>
+{% endif %}
 
 <div class="card mb-4" style="max-width: 52rem"><div class="card-body">
   <h2 class="h5">Certificate</h2>
@@ -27,7 +55,7 @@
 
   <div class="row g-4 mt-1">
     <div class="col-lg-6">
-      <h3 class="h6">Self-signed (free, for a LAN or a test)</h3>
+      <h3 class="h6">Self-signed (for nginx, or screens that pin one certificate)</h3>
       <form method="post" action="{{ url_for('https.self_signed') }}">{{ form.hidden_tag() }}
         <label class="form-label small" for="ss-names">Host names and IP addresses the screens use</label>
         <input class="form-control mb-2" id="ss-names" name="names" value="{{ names }}" placeholder="signs.example.lan, 192.168.1.19" required>
@@ -77,8 +105,10 @@
   <h2 class="h5">This connection</h2>
   <ul class="mb-0">
     <li>Reached over HTTPS: <strong>{{ "yes" if state.https else "no" }}</strong></li>
-    <li>Proxies in front (<code>AISIGNX_PROXY_HOPS</code>): <strong>{{ state.proxy_hops }}</strong> (set 1 behind nginx)</li>
-    <li>Secure cookies (<code>AISIGNX_SECURE_COOKIES</code>): <strong>{{ "on" if state.secure_cookies else "off" }}</strong> (set 1 once HTTPS works)</li>
+    <li>Served by: <strong>{{ "AiSignX itself (built-in HTTPS)" if state.built_in else "a proxy in front, or plain HTTP" }}</strong></li>
+    <li>Proxies in front (<code>AISIGNX_PROXY_HOPS</code>): <strong>{{ state.proxy_hops }}</strong> ({{ "0 is right for the built-in HTTPS" if state.built_in else "set 1 behind nginx" }})</li>
+    <li>Secure cookies: <strong>{{ "on" if state.secure_cookies else "off" }}</strong> ({{ "on by itself while plain HTTP is restricted" if state.restricted_http else "AISIGNX_SECURE_COOKIES=1 once HTTPS works" }})</li>
+    {% if state.https_port %}<li>Plain HTTP for other devices (<code>AISIGNX_LAN_HTTP</code>): <strong>{{ "restricted: install link, checksum-checked downloads, /ca.crt and /healthz; the rest goes to HTTPS" if state.restricted_http else "full" }}</strong></li>{% endif %}
   </ul>
 </div></div>
 {% endblock %}

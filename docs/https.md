@@ -1,8 +1,9 @@
 # HTTPS and reverse proxies
 
 Use HTTPS when the network is not fully trusted: guest Wi-Fi, shared offices, or anything
-reachable from the internet. AiSignX can serve HTTPS itself ([built-in HTTPS](#built-in-https)), or
-you put a reverse proxy such as nginx in front of it.
+reachable from the internet. AiSignX can serve HTTPS itself ([built-in HTTPS](#built-in-https)), with
+a certificate from its own certificate authority: that is the default for new installs once they set
+an HTTPS port. Or you put a reverse proxy such as nginx in front of it.
 
 ## Built-in HTTPS
 
@@ -10,18 +11,112 @@ you put a reverse proxy such as nginx in front of it.
 HTTPS from the AiSignX process itself, with Python's own TLS, next to plain HTTP on `--http-port`
 (default 5000; `--http-port 0` turns plain HTTP off). No nginx needed.
 
-- **Certificate:** `server.crt` (certificate, then any chain) and `server.key` in the TLS folder
-  (`AISIGNX_TLS_DIR`, default `tls` beside `instance`): the same files System > HTTPS and
-  `flask --app wsgi https self-signed` write. `serve` stops with a hint when they are missing;
-  `python -m aisignx.service_entry` makes a self-signed one on its first start.
-- **Changing the certificate** on System > HTTPS needs no restart: the server checks the files every
-  30 seconds and uses the new pair for new connections. A pair that does not load is ignored and the
-  old certificate stays in use.
+- **Certificate:** the server makes **its own certificate authority** (CA) on the first start with an
+  HTTPS port, and its HTTPS certificate from that CA ([below](#the-servers-own-certificate-authority)).
+  Both `serve` and `python -m aisignx.service_entry` do this. The files are in the TLS folder
+  (`AISIGNX_TLS_DIR`, default `tls` beside `instance`).
+- **Changing the certificate** on System > HTTPS needs no restart: the new pair is used for new
+  connections at once (and the server checks the files every 30 seconds in any case). A pair that
+  does not load is ignored and the old certificate stays in use.
 - TLS 1.2 and newer only. HTTP/1.1 only (no HTTP/2).
-- Do **not** set `AISIGNX_PROXY_HOPS` for built-in HTTPS: there is no proxy. Set `AISIGNX_SECURE_COOKIES=1`
-  once the admin is used only over HTTPS.
-- Screens: give them the `https://` address and port; a self-signed certificate must be pinned in the
-  apps or trusted ([below](#players-the-add-in-and-a-private-ca)).
+- Do **not** set `AISIGNX_PROXY_HOPS` for built-in HTTPS: there is no proxy. Cookies are Secure by
+  themselves while plain HTTP is restricted ([below](#what-plain-http-still-serves)).
+- Screens: give them the `https://` address and port. Until the apps learn the CA (a later version),
+  they pin the certificate, or the device trusts the CA ([below](#players-the-add-in-and-a-private-ca)).
+
+### What plain HTTP still serves
+
+With an HTTPS port, the plain HTTP port is **restricted** for other devices. It serves only what a
+device needs before it trusts the server:
+
+| Path | Why |
+|---|---|
+| `/get/<code>` | the install link page for phones and TV boxes |
+| `/provision/apk/<token>` | the app for Android QR provisioning (Android checks it against the checksum in the QR code) |
+| `/provision/file/<token>` | the files for the set-up scripts (checked against the checksum in the script) |
+| `/ca.crt` | this server's public CA certificate |
+| `/healthz` | the health check |
+| `/static/...` | the stylesheet the install page uses (public files) |
+
+Only GET and HEAD are served. Everything else answers **307** to the same path on the HTTPS port of
+the same host name (`http://192.168.1.19:5000/login` goes to `https://192.168.1.19:8443/login`).
+Everything still works for **the server PC itself** (127.0.0.1, ::1), so the setup wizard at
+`http://localhost:5000/setup` keeps working. The check uses the real TCP address, never an
+`X-Forwarded-For` header.
+
+- `AISIGNX_LAN_HTTP=full` keeps plain HTTP open for everything, as before. Use it while screens
+  that were paired over `http://` move to HTTPS. Upgraded installs keep it (the installer design).
+- Without an HTTPS port (plain HTTP only, or HTTPS through nginx), nothing changes.
+- A screen paired over `http://` stops working once you add an HTTPS port, unless you also set
+  `AISIGNX_LAN_HTTP=full`: the player API is redirected, and a player app does not follow a
+  redirect to a certificate it does not trust.
+- **Cookies:** while plain HTTP is restricted, the sign-in, "Keep me signed in" and screen cookies
+  are marked Secure. Answers from the plain HTTP port (in practice only the server PC itself) do not
+  mark the sign-in and screen cookies Secure, because a browser might not keep them over `http://`.
+  With `AISIGNX_LAN_HTTP=full`, `AISIGNX_SECURE_COOKIES` decides, as before.
+
+This is unit tested only (`server/tests/test_listeners.py`); no real screen has used it yet.
+
+### The server's own certificate authority
+
+Every install makes its **own** CA; nothing is shared between installs or comes from the publisher.
+
+| File in the TLS folder | What it is |
+|---|---|
+| `ca.crt` | the CA certificate, "AiSignX <host name> CA", ECDSA P-256, valid for 10 years. Public: `/ca.crt` |
+| `ca.key` | the CA's private key. No passphrase (the server starts by itself). Never leaves the server |
+| `server.crt` | the HTTPS certificate, then `ca.crt` (the whole chain). ECDSA P-256, about a year (397 days) |
+| `server.key` | its private key |
+
+- **Names:** the computer's host name, host name`.local`, every non-loopback IPv4 address, `localhost`
+  and `127.0.0.1`. Extra names (a DNS name) can be added with **Use this server's CA** on System >
+  HTTPS or `flask --app wsgi https use-ca --name signs.example.lan`; renewals keep them.
+- **Renewal:** the background jobs check once an hour. The certificate is issued again when fewer
+  than 30 days are left, or when the computer has a name or address that is not in it yet (a new IP
+  address, a new host name). The names it already had are kept (up to 20), so a network adapter that
+  comes and goes does not cause a new certificate every time. The new certificate is used at once,
+  with no restart.
+- **Private keys:** `ca.key` and `server.key` are readable by their owner only: mode 0600 on Linux; on
+  Windows an access list with only the server's account, SYSTEM and Administrators (inheritance off).
+- **Not in backups.** Keep a copy of the TLS folder: a new CA means every device must trust the new
+  one. When `ca.crt` or `ca.key` is there but does not load, the server stops with a message instead
+  of making a new CA.
+- **System > HTTPS** shows the CA's name, its SHA-256 fingerprint (in full, with colons, and a short
+  form of the first 16 hex digits), a **Download certificate** button, and one-line commands that
+  download `/ca.crt`, check the fingerprint and only then trust it:
+  - Windows, PowerShell as administrator: imports it into `Cert:\LocalMachine\Root` with
+    `Import-Certificate`.
+  - Linux (Debian, Ubuntu, Raspberry Pi OS): `/usr/local/share/ca-certificates/` and
+    `update-ca-certificates`. Fedora and similar use `/etc/pki/ca-trust/source/anchors/` and
+    `update-ca-trust`.
+  The commands use the plain HTTP address, because a PC that does not trust the CA yet cannot open
+  the HTTPS one; the fingerprint check is what makes that safe.
+- `flask --app wsgi https status` prints the CA and its fingerprint too.
+- The CA publishes no revocation list. Browsers and the apps do not mind, but Windows' own `curl.exe`
+  refuses the certificate unless you add `--ssl-no-revoke` (Git Bash's curl too: it uses Windows TLS).
+
+**A certificate you already have wins.** When `server.crt` was not issued by this CA (one you bought,
+one from a company CA, or the self-signed one that earlier builds and `https self-signed` make), the
+CA is still made, but that certificate stays in use and is never renewed or replaced by the server.
+System > HTTPS then says "No" under **In use**.
+
+**Screens that pinned a certificate.** Today the Android and Windows apps pin the server's
+certificate itself (its SHA-256), not the CA. So:
+
+- On an install that already had a certificate, nothing changes: it stays in use, and pinned
+  screens keep working.
+- The switch to the CA comes in two steps. First the apps learn the CA (planned: Android 3.0.13 and
+  the Windows app; the server offers the CA over the connection the app already trusts). Then the
+  admin presses **Use this server's CA** (or runs `flask --app wsgi https use-ca`). Do not press it
+  before every screen trusts the CA: a screen that only pinned the old certificate stops connecting
+  until it is paired again or trusts the CA.
+- On a new install, the apps pin the CA-issued certificate. Until the apps learn the CA, that pin
+  breaks when the certificate is renewed (in about 11 months, or when the server gets a new address
+  or name); the screen then asks to accept the new certificate. A fixed IP address or a DHCP
+  reservation avoids the address case.
+
+All of this is unit tested (`server/tests/test_ca.py`, including a live HTTPS listener that picks up a
+renewed certificate), on the development PC only. No real screen or other PC has trusted the CA yet.
 
 How it holds up: a soak test (`server/tests/test_tls_soak.py`, run with `AISIGNX_SOAK=1`) keeps 60
 live-update streams, stalled and half-finished TLS handshakes, slow readers, repeated 200 MB downloads
@@ -290,8 +385,8 @@ Cloudflare (proxied DNS or a Tunnel) works, with these limits:
 ## Players, the add-in and a private CA
 
 A certificate from a public CA (Let's Encrypt, through Caddy or certbot) needs nothing on the
-devices. With a private CA (Caddy's `tls internal`, an office CA, or your own), every device that
-talks to AiSignX must trust it:
+devices. With a private CA (the server's own, Caddy's `tls internal`, an office CA), every device that
+talks to AiSignX must trust it. For the server's own CA, System > HTTPS has the file and the commands:
 
 - **Kiosk browsers and admin PCs:** import the CA's root certificate. On Windows, into
   **Trusted Root Certification Authorities** of the local computer (`certlm.msc`), so every

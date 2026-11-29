@@ -81,6 +81,10 @@ different thing and is not used for HTTPS.
 - **Existing screens** that pinned a certificate keep working: the old certificate stays in use until they have learned the
   CA (the server offers the CA to paired apps over the existing pinned connection).
 - **A company CA or a bought certificate** can still be imported on System > HTTPS; then the server does not use its own.
+- *Built (step 8a, `server/aisignx/https/ca.py`): the CA, issuing and hourly renewal check, `/ca.crt`, the fingerprint and
+  trust commands on System > HTTPS, and **Use this server's CA** for the switch. A certificate that is there and was not
+  issued by the CA wins, so pinned screens keep working; step 8c teaches the apps the CA before anyone switches.
+  Unit-tested only (docs/https.md).*
 
 ## Docker
 
@@ -140,7 +144,7 @@ shown only when a release key is built in and the helper exists.
 | 21 | Docs and testing checklist | 0.75 |
 | 22 | Owner trials on clean PCs (Windows 10 and 11, Server 2022, the Galaxy Tab and the Shield) | 1.5 |
 
-About 22 working days in all. Steps 1 to 3, 6 and 7 are done (see CHANGELOG); the step 7 soak test passed, so
+About 22 working days in all. Steps 1 to 3, 6 to 8 and 8a are done (see CHANGELOG); the step 7 soak test passed, so
 cheroot replaced waitress (waitress stays one release as `serve --server waitress`). Steps 6 to 8d give HTTPS out of the box on any
 install, before the setup program exists.
 

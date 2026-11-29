@@ -100,7 +100,7 @@ def run_server(app: Flask, host: str, http_port: int | None, https_port: int | N
         except ImportError as exc:  # pragma: no cover - depends on the install
             raise click.ClickException("waitress is not installed. Run: pip install -r requirements.txt") from exc
     elif https_port:
-        tls = _tls_adapter(app)
+        tls = _tls_adapter(app, echo)
 
     # Background work starts here (and lazily on the first request), never in create_app.
     from .jobs import ensure_started as start_jobs
@@ -112,28 +112,36 @@ def run_server(app: Flask, host: str, http_port: int | None, https_port: int | N
         serve(app, host=host, port=http_port, **waitress_options(threads))
         return
 
-    from . import webserver
+    from . import listeners, webserver
+    restricted = listeners.configure(app, http_port, https_port)
     servers = []
     if http_port:
-        servers.append(webserver.Server(app, host, http_port, threads))
+        servers.append(webserver.Server(listeners.tag(app, "http", https_port, restricted), host, http_port, threads))
     if https_port:
-        servers.append(webserver.Server(app, host, https_port, threads, tls))
+        servers.append(webserver.Server(listeners.tag(app, "https"), host, https_port, threads, tls))
     for srv in servers:
         echo(f"AiSignX listening on {srv.label} with {threads} threads")
+    if restricted and http_port:
+        echo("  Plain HTTP gives other devices only the install link, checksum-checked downloads, /ca.crt and "
+             "/healthz (AISIGNX_LAN_HTTP=full serves everything).")
     webserver.serve(servers, tls)
 
 
-def _tls_adapter(app: Flask):
+def _tls_adapter(app: Flask, echo=click.echo):
     from pathlib import Path
 
     from . import webserver
-    from .https import certs
+    from .https import ca, certs
     folder = Path(app.config["TLS_DIR"])
     cert, key = folder / certs.CERT_FILE, folder / certs.KEY_FILE
+    try:
+        ca.prepare(folder, echo=echo)   # this server's CA and its certificate, unless one is there (it wins)
+    except (OSError, certs.CertError) as exc:
+        raise click.ClickException(f"No certificate for HTTPS in {folder}: {exc}") from exc
     if not (cert.is_file() and key.is_file()):
         raise click.ClickException(
             f"No certificate for HTTPS: {cert} and {key} are needed. Make one on System > HTTPS or with "
-            "`flask --app wsgi https self-signed --name <this server's name or address>`.")
+            "`flask --app wsgi https use-ca`.")
     try:
         return webserver.TLSAdapter(cert, key)
     except (OSError, ValueError) as exc:  # ssl.SSLError is an OSError

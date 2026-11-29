@@ -4,8 +4,9 @@ One start, in this order:
 
 1. Read the settings (AISIGNX_ENV_FILE, else server/.env; see create_app).
 2. Bring the database up to date (Alembic), as the service's own account: setup never runs Python as admin.
-3. With HTTPS on, make the certificate in TLS_DIR when there is none (self-signed, for this computer's
-   name, name.local, its IPv4 addresses and localhost). A certificate that is there is kept: screens pin it.
+3. With HTTPS on, make this server's own CA in TLS_DIR when there is none, and the HTTPS certificate from it
+   (this computer's name, name.local, its IPv4 addresses, localhost; see https/ca.py). A certificate the CA
+   did not issue (bought, a company CA's, or an older self-signed one) is kept: it wins, and screens pin it.
 4. Until an admin account exists, make a new one-time setup link and print it (the service log keeps it).
 5. Serve (aisignx.webserver), with the ports from the command line or AISIGNX_HTTP_PORT / AISIGNX_HTTPS_PORT.
 
@@ -14,7 +15,6 @@ The service wrapper restarts the process when it exits with an error.
 from __future__ import annotations
 
 import argparse
-import socket
 import sys
 from pathlib import Path
 
@@ -39,28 +39,22 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 def certificate_names() -> list[str]:
     """This computer's names and addresses for its own certificate."""
-    from .setup.link import lan_ipv4
-    host = socket.gethostname().strip().lower()
-    names = [host, f"{host}.local"] if host and host != "localhost" else []
-    return names + lan_ipv4() + ["localhost", "127.0.0.1", "::1"]
+    from .https.ca import server_names
+    return server_names()
 
 
 def prepare(app, http_port: int | None, https_port: int | None, echo=click.echo) -> None:
     """Steps 2 to 4: database, certificate, setup link."""
     from flask_migrate import upgrade
 
-    from .https import certs
+    from .https import ca
     from .setup.cli import make_and_print_link
     from .setup.service import setup_required
 
     with app.app_context():
         upgrade()
         if https_port:
-            folder = Path(app.config["TLS_DIR"])
-            if certs.ensure_self_signed(folder, certificate_names()):
-                info = certs.current(folder)
-                echo(f"Made a self-signed certificate in {folder} for {', '.join(info['names'])}")
-                echo(f"  SHA-256 fingerprint: {certs.fingerprint_text(info['fingerprint'])}")
+            ca.prepare(Path(app.config["TLS_DIR"]), certificate_names(), echo=echo)
         if setup_required():
             port = https_port or http_port
             make_and_print_link(port, bool(https_port), [], "service start", echo=echo)

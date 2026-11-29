@@ -23,9 +23,57 @@ def suggested_names(info: dict | None) -> str:
 
 def connection_state() -> dict:
     """How this very request reached the server: the three settings that must agree for HTTPS to work."""
+    from ..listeners import current
+
     hops = int(current_app.config.get("PROXY_HOPS") or 0)
-    return {"https": request.is_secure, "proxy_hops": hops,
-            "secure_cookies": bool(current_app.config.get("SESSION_COOKIE_SECURE"))}
+    listeners = current_app.config.get("LISTENERS") or {}
+    return {"https": request.is_secure, "proxy_hops": hops, "built_in": current() == "https",
+            "secure_cookies": bool(current_app.config.get("SESSION_COOKIE_SECURE")),
+            "restricted_http": bool(listeners.get("restricted_http")),
+            "http_port": listeners.get("http_port"), "https_port": listeners.get("https_port")}
+
+
+def issued_by_ca() -> bool | None:
+    """Is server.crt issued by this server's own CA? None when there is no CA or no certificate."""
+    from cryptography import x509
+
+    from . import ca
+
+    found = ca.load_ca(tls_dir())
+    try:
+        leaf = x509.load_pem_x509_certificate((tls_dir() / certs.CERT_FILE).read_bytes())
+    except (OSError, ValueError):
+        return None
+    return ca.is_ours(leaf, found[0]) if found else None
+
+
+def ca_url() -> str:
+    """Where another PC downloads /ca.crt: plain HTTP when the server serves it (a PC that does not trust the CA
+    yet cannot open the HTTPS address), with this computer's LAN address when the admin is on localhost."""
+    from ..setup.link import lan_ipv4
+
+    listeners = current_app.config.get("LISTENERS") or {}
+    full = request.host
+    name = full[:full.index("]") + 1] if full.startswith("[") and "]" in full else full.split(":", 1)[0]
+    port_part = full[len(name):]
+    if name.strip("[]") in ("localhost", "127.0.0.1", "::1"):
+        name = (lan_ipv4() or ["localhost"])[0]
+    if listeners.get("http_port"):
+        port = listeners["http_port"]
+        return f"http://{name}{'' if port == 80 else f':{port}'}/ca.crt"
+    return f"{request.scheme}://{name}{port_part}/ca.crt"
+
+
+def trust_commands(ca_info: dict) -> dict:
+    """One-line commands that download the CA, check its fingerprint and trust it (Windows: admin PowerShell)."""
+    url, fp = ca_url(), ca_info["fingerprint"]
+    windows = (f"$f=\"$env:TEMP\\aisignx-ca.crt\"; Invoke-WebRequest {url} -UseBasicParsing -OutFile $f; "
+               f"if ((New-Object Security.Cryptography.X509Certificates.X509Certificate2 $f).GetCertHashString('SHA256') -eq '{fp}') "
+               "{ Import-Certificate -FilePath $f -CertStoreLocation Cert:\\LocalMachine\\Root } else { 'Wrong fingerprint: not installed' }")
+    linux = (f"curl -fsS {url} -o /tmp/aisignx-ca.crt && "
+             f"[ \"$(openssl x509 -in /tmp/aisignx-ca.crt -noout -fingerprint -sha256 | cut -d= -f2)\" = \"{ca_info['fingerprint_text']}\" ] && "
+             "sudo cp /tmp/aisignx-ca.crt /usr/local/share/ca-certificates/aisignx-ca.crt && sudo update-ca-certificates")
+    return {"url": url, "windows": windows, "linux": linux}
 
 
 def notices(info: dict | None, state: dict) -> list[tuple[str, str]]:
@@ -40,7 +88,7 @@ def notices(info: dict | None, state: dict) -> list[tuple[str, str]]:
             out.append(("warning", f"The certificate expires in {info['days_left']} days ({info['not_after']:%Y-%m-%d}). Replace it before then."))
         if not info["has_key"]:
             out.append(("danger", "The private key file is missing next to the certificate."))
-    if state["https"] and state["proxy_hops"] < 1:
+    if state["https"] and state["proxy_hops"] < 1 and not state["built_in"]:
         out.append(("warning", "You are connected over HTTPS but AISIGNX_PROXY_HOPS is 0: the server sees the proxy's address instead of the visitor's, and sign-in limits and the audit log record the wrong address."))
     if state["https"] and not state["secure_cookies"]:
         out.append(("warning", "Set AISIGNX_SECURE_COOKIES=1 so sign-in and screen cookies are only sent over HTTPS."))

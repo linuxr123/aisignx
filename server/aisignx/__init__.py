@@ -11,7 +11,7 @@ from .extensions import csrf, db, login_manager, migrate
 __version__ = "3.0.0.dev0"
 
 # Endpoints reachable before the first admin account exists.
-_SETUP_EXEMPT = {"setup.wizard", "static", "main.healthz"}
+_SETUP_EXEMPT = {"setup.wizard", "static", "main.healthz", "https_ca.ca_certificate"}
 # Screens are never redirected to the wizard; the player API answers 503 setup_required.
 _SETUP_EXEMPT_BLUEPRINTS = {"player", "player_api"}
 
@@ -58,6 +58,8 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     from .logging_setup import configure_logging
     configure_logging(app)
+    from .listeners import SessionInterface
+    app.session_interface = SessionInterface()  # Secure cookies decided per listener (listeners.py)
 
     hops = int(app.config.get("PROXY_HOPS") or 0)
     if hops > 0:  # trust X-Forwarded-* from exactly this many reverse proxies (the only layer that does)
@@ -106,6 +108,7 @@ def _register_blueprints(app: Flask) -> None:
     from .emergency import bp as emergency_bp
     from .groups import bp as groups_bp
     from .https import bp as https_bp
+    from .https import ca_bp as https_ca_bp
     from .main import bp as main_bp
     from .media import bp as media_bp
     from .player import api_bp as player_api_bp
@@ -130,7 +133,7 @@ def _register_blueprints(app: Flask) -> None:
     csrf.exempt(player_api_bp)
     csrf.exempt(api_bp)
     for bp in (alerts_bp, api_bp, audit_bp, auth_bp, backup_bp, displays_bp, downloads_bp, emergency_bp,
-               groups_bp, https_bp, main_bp, media_bp, player_bp, player_api_bp, playlists_bp, plugins_bp,
+               groups_bp, https_bp, https_ca_bp, main_bp, media_bp, player_bp, player_api_bp, playlists_bp, plugins_bp,
                pop_bp, provision_bp, install_link_bp, schedules_bp, settings_bp, setup_bp, sources_bp, system_bp, tokens_bp, updates_bp, users_bp):
         app.register_blueprint(bp)
 

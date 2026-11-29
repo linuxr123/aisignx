@@ -22,7 +22,7 @@ Options:
 |---|---|---|
 | `--host` | `0.0.0.0` | Network interface to listen on (all of them). |
 | `--http-port` (or `--port`) | `AISIGNX_HTTP_PORT`, else `5000` | Plain HTTP port. `0` = no plain HTTP. |
-| `--https-port` | `AISIGNX_HTTPS_PORT`, else none | HTTPS port, served by AiSignX itself with `server.crt` and `server.key` from the TLS folder ([https.md](https.md#built-in-https)). |
+| `--https-port` | `AISIGNX_HTTPS_PORT`, else none | HTTPS port, served by AiSignX itself with `server.crt` and `server.key` from the TLS folder, made by the server's own CA on the first start ([https.md](https.md#built-in-https)). With it, plain HTTP is restricted for other devices unless `AISIGNX_LAN_HTTP=full` ([https.md](https.md#what-plain-http-still-serves)). |
 | `--threads` | `AISIGNX_MAX_STREAMS + 16` | Worker threads, for each port. |
 | `--server` | `cheroot` | `waitress` serves plain HTTP exactly as before (no HTTPS). It stays for one release as a way back. |
 
@@ -40,9 +40,10 @@ threads, and the admin stops responding once a few screens are connected.
 
 **As a service.** `python -m aisignx.service_entry` (in the `server` folder) is what the planned
 Windows setup program will run ([server-installer-design.md](server-installer-design.md)). On each
-start it brings the database up to date, makes a self-signed certificate in the TLS folder when HTTPS
-is on and there is none yet (for the computer's name, `name.local`, its IPv4 addresses and
-localhost; one that is there is kept, because screens pin it), prints a one-time setup link while no
+start it brings the database up to date, makes the server's own CA and the HTTPS certificate in the
+TLS folder when HTTPS is on and they are not there yet (for the computer's name, `name.local`, its
+IPv4 addresses, localhost and 127.0.0.1; a certificate that is there and was not issued by the CA is
+kept, because screens pin it; see [https.md](https.md#the-servers-own-certificate-authority)), prints a one-time setup link while no
 admin account exists, and then serves. It takes `--host`, `--http-port`, `--https-port` and
 `--threads`, with the same defaults as `serve`. Tested with unit tests only, not yet as a real service.
 
@@ -117,7 +118,8 @@ folder. A variable already set in the environment wins over the file.
 | `AISIGNX_ENV_FILE` | `server/.env` | The one settings file to read (set it in the service environment, not in a file). |
 | `AISIGNX_HTTP_PORT` | `5000` | Plain HTTP port for `serve` and the service. `0` = none. |
 | `AISIGNX_HTTPS_PORT` | none | HTTPS port for `serve` and the service (built-in HTTPS, [https.md](https.md#built-in-https)). Empty or `0` = none. A value that is not a port stops start-up. |
-| `AISIGNX_TLS_DIR` | `tls` beside `instance/` | `server.crt` and `server.key` for built-in HTTPS or nginx. Not part of backups. |
+| `AISIGNX_LAN_HTTP` | `restricted` | Only with an HTTPS port. `restricted`: plain HTTP gives other devices only the install link, checksum-checked downloads, `/ca.crt` and `/healthz`, and redirects the rest to HTTPS (the server PC itself gets everything); cookies are then Secure. `full`: plain HTTP serves everything, as before. Another value stops start-up ([https.md](https.md#what-plain-http-still-serves)). |
+| `AISIGNX_TLS_DIR` | `tls` beside `instance/` | `server.crt` and `server.key` for built-in HTTPS or nginx, and the server's own CA (`ca.crt`, `ca.key`). Not part of backups: keep a copy. |
 | `AISIGNX_SECRET_KEY` | generated | Session signing key. Unset: a random key is made once and kept in `instance/secret_key`. It also encrypts API keys saved on the Plugins page. |
 | `AISIGNX_DATABASE_URL` | SQLite file `instance/aisignx.db` | Any SQLAlchemy URL. With PostgreSQL see [backup.md](backup.md#postgresql). |
 | `AISIGNX_INSTANCE_DIR` | `server/instance` | Folder for the database, `secret_key` and `command_key`. |
@@ -125,7 +127,7 @@ folder. A variable already set in the environment wins over the file.
 | `AISIGNX_BACKUP_DIR` | `backups` beside `instance/` | Backup archives. |
 | `AISIGNX_LOG_DIR` | `logs` beside `instance/` | `aisignx.log`, rotated at 5 MB, 5 files. |
 | `AISIGNX_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING` or `ERROR`. |
-| `AISIGNX_SECURE_COOKIES` | off | `1` marks cookies Secure. Set it once the admin is only used over HTTPS ([https.md](https.md)). |
+| `AISIGNX_SECURE_COOKIES` | off | `1` marks cookies Secure. Set it once the admin is only used over HTTPS ([https.md](https.md)). Not needed with built-in HTTPS and restricted plain HTTP: cookies are Secure then anyway. |
 | `AISIGNX_PROXY_HOPS` | `0` | Number of reverse proxies in front whose `X-Forwarded-*` headers are trusted ([https.md](https.md)). |
 | `AISIGNX_TRUSTED_PROXIES` | this computer only | Where those proxies may connect from: addresses or networks, separated by commas (`127.0.0.1, 172.18.0.0/16`), or `*` for any. Headers from other addresses are ignored. Only used with `AISIGNX_PROXY_HOPS` above `0`. |
 | `AISIGNX_MAX_UPLOAD_MB` | `2048` | Largest upload (media, Downloads files, backup archives). |

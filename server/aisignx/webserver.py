@@ -25,6 +25,7 @@ import socket
 import ssl
 import threading
 import time
+import weakref
 from pathlib import Path
 
 from cheroot import errors
@@ -61,6 +62,7 @@ class TLSAdapter(BuiltinSSLAdapter):
         self.context = make_context(self.cert_file, self.key_file)
         self._stamp = self._file_stamp()
         self._lock = threading.Lock()
+        _ADAPTERS.add(self)
 
     def _file_stamp(self):
         try:
@@ -98,6 +100,15 @@ class TLSAdapter(BuiltinSSLAdapter):
                         self.cert_file.parent, exc)
             return False
         return True
+
+
+_ADAPTERS: "weakref.WeakSet[TLSAdapter]" = weakref.WeakSet()
+
+
+def reload_all() -> int:
+    """Load a new certificate now in every HTTPS listener of this process whose files changed (the jobs loop calls
+    this after renewing, instead of waiting for the next RELOAD_CHECK_SECONDS check). Returns how many reloaded."""
+    return sum(1 for tls in list(_ADAPTERS) if tls.reload_if_changed())
 
 
 class _Connection(HTTPConnection):

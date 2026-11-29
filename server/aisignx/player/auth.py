@@ -10,6 +10,7 @@ from functools import wraps
 from flask import current_app, g, jsonify, request
 
 from ..extensions import db
+from ..listeners import cookie_secure
 from ..models import Display
 
 COOKIE_NAME = "aisignx_display"
@@ -32,7 +33,7 @@ def _cookie_path() -> str:
 def set_display_cookie(resp, raw: str) -> None:
     resp.set_cookie(
         COOKIE_NAME, raw, max_age=COOKIE_MAX_AGE, path=_cookie_path(),
-        secure=bool(current_app.config.get("SESSION_COOKIE_SECURE")),
+        secure=cookie_secure(current_app),
         httponly=True, samesite="Strict",
     )
 
