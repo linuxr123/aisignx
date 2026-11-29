@@ -14,6 +14,9 @@ Secrets never live in this file. Supported variables:
                           `flask --app wsgi serve` sizes its threads from this
     AISIGNX_SCHEDULE_TICKER  "0" turns off the per-process thread that pushes schedule
                           changes to screens at minute boundaries (default: on)
+    AISIGNX_HTTP_PORT     plain HTTP port for `serve` and the service (default: 5000; 0 = off)
+    AISIGNX_HTTPS_PORT    HTTPS port for `serve` and the service, with the certificate in
+                          AISIGNX_TLS_DIR (default: empty = no HTTPS listener)
     AISIGNX_PROXY_HOPS    number of reverse proxies in front of the app whose
                           X-Forwarded-* headers are trusted (default: 0 = none)
     AISIGNX_TRUSTED_PROXIES  addresses or networks those proxies connect from, or "*"
@@ -29,7 +32,8 @@ Operations (Phase 6). Everything below is per process: run one server process.
     AISIGNX_JOBS          "0" turns off the background jobs thread (alerts, backups,
                           retention, proof-of-play rollup) (default: on)
     AISIGNX_BACKUP_DIR    where backup archives are written (default: <instance parent>/backups)
-    AISIGNX_TLS_DIR       where the HTTPS certificate and key for nginx are kept (default: <instance parent>/tls)
+    AISIGNX_TLS_DIR       where the HTTPS certificate and key are kept, server.crt and server.key
+                          (default: <instance parent>/tls)
     AISIGNX_SMTP_PASSWORD password for the alert mail server; never stored in the database
     AISIGNX_LOGIN_MAX_PER_IP    failed sign-ins per IP address per window (default: 20)
     AISIGNX_LOGIN_MAX_PER_USER  failed sign-ins per user name per window (default: 5)
@@ -70,6 +74,17 @@ def _env_int(name: str, default: int) -> int:
         return int(value) if value else default
     except ValueError:
         return default
+
+
+def _env_port(name: str, default: int | None) -> int | None:
+    """A port number from the environment; empty means `default`. A bad value stops start-up
+    (a typo must not silently turn a listener off)."""
+    value = (os.environ.get(name) or "").strip()
+    if not value:
+        return default
+    if not value.isdigit() or not 0 <= int(value) <= 65535:
+        raise ValueError(f"{name} must be a port number from 1 to 65535 (or 0 for off), not {value!r}.")
+    return int(value) or None
 
 
 def load_secret_key(instance_path: str) -> str:
@@ -119,6 +134,8 @@ def build_config(instance_path: str) -> dict:
         "PAIRING_CLAIM_SECONDS": 120,
         "PAIRING_MAX_PENDING": 50,
         "PAIRING_MAX_PENDING_PER_IP": 10,
+        "HTTP_PORT": _env_port("AISIGNX_HTTP_PORT", 5000),     # None = no plain HTTP listener
+        "HTTPS_PORT": _env_port("AISIGNX_HTTPS_PORT", None),   # None = no HTTPS listener
         "PROXY_HOPS": int(os.environ.get("AISIGNX_PROXY_HOPS") or 0),
         "TRUSTED_PROXIES": (os.environ.get("AISIGNX_TRUSTED_PROXIES") or "").strip(),
         # Operations.
@@ -127,7 +144,7 @@ def build_config(instance_path: str) -> dict:
         "LOG_TO_FILE": False,  # only consulted when TESTING (tests opt in)
         "JOBS_ENABLED": os.environ.get("AISIGNX_JOBS", "1").strip() != "0",
         "BACKUP_DIR": os.environ.get("AISIGNX_BACKUP_DIR") or str(data_root / "backups"),
-        "TLS_DIR": os.environ.get("AISIGNX_TLS_DIR") or str(data_root / "tls"),   # server.crt and server.key for nginx (never backed up)
+        "TLS_DIR": os.environ.get("AISIGNX_TLS_DIR") or str(data_root / "tls"),   # server.crt and server.key (never backed up)
         "SMTP_PASSWORD": os.environ.get("AISIGNX_SMTP_PASSWORD") or None,
         "LOGIN_MAX_PER_IP": _env_int("AISIGNX_LOGIN_MAX_PER_IP", 20),
         "LOGIN_MAX_PER_USER": _env_int("AISIGNX_LOGIN_MAX_PER_USER", 5),

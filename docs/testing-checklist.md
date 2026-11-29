@@ -240,6 +240,10 @@ Only the NVIDIA Shield has been tried. Upload the newest Android APK on Download
 | N7 | `scripts\setup-nginx.ps1 -Update` (when a newer stable exists) and then with a deliberately broken `nginx\app\conf\mime.types` | The update installs and nginx answers; the broken one goes back to the old nginx by itself | |
 | N8 | A screen (Android and Windows) paired over `https://`, with a bought certificate and then with the self-signed one | The bought certificate just works; the self-signed one asks to pin (compare the SHA-256) or must be installed as trusted first | |
 | N9 | Linux (if you use it): `sudo scripts/setup-nginx.sh --host <name>`, then `--letsencrypt` on a public name | The same as N2/N5; the certificate renews itself | |
+| N10 | Built-in HTTPS, no nginx: `flask --app wsgi serve --https-port 8443` with a certificate from N1 | `https://<ip>:8443/` opens (browser warning for self-signed); `http://<ip>:5000/` still works | |
+| N11 | After N10: the Galaxy Tab and the Shield paired over `https://<ip>:8443`, pinned; play a playlist with a large video for an hour, push live changes | Playback and live changes work; the video seeks (Range); nothing in Admin > Logs about TLS errors | |
+| N12 | After N10: make a new self-signed certificate on System > HTTPS and wait one minute | A browser on a new connection shows the new fingerprint without a restart (pinned screens will refuse it: test on a spare screen) | |
+| N13 | `python -m aisignx.service_entry` with `AISIGNX_HTTPS_PORT=8443` on an empty data folder | The database is made, a certificate appears in `tls\`, the setup link is printed and opens the wizard over https | |
 
 ## O. One Windows setup .exe and agent approval (docs/windows-agent.md)
 

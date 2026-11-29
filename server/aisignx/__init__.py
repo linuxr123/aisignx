@@ -1,5 +1,6 @@
 """AiSignX: self-hosted digital signage (single organization)."""
 import os
+from pathlib import Path
 
 from dotenv import load_dotenv
 from flask import Flask, redirect, request, url_for
@@ -15,12 +16,37 @@ _SETUP_EXEMPT = {"setup.wizard", "static", "main.healthz"}
 _SETUP_EXEMPT_BLUEPRINTS = {"player", "player_api"}
 
 
+# The settings file read when AISIGNX_ENV_FILE is not set: server/.env, next to this package.
+DEFAULT_ENV_FILE = Path(__file__).resolve().parents[1] / ".env"
+
+
+def load_env_file() -> Path | None:
+    """Read settings from exactly one file: AISIGNX_ENV_FILE when it is set, else server/.env.
+
+    No search up the folder tree (a bare load_dotenv() would take a .env from any parent folder
+    of the program or the current directory). Variables already in the environment win over the
+    file. A named file that is missing stops start-up: a typo must not silently drop every setting.
+    Returns the file that was read, or None.
+    """
+    named = (os.environ.get("AISIGNX_ENV_FILE") or "").strip()
+    if named:
+        path = Path(named)
+        if not path.is_file():
+            raise RuntimeError(f"AISIGNX_ENV_FILE names {path}, which is not a file.")
+    else:
+        path = DEFAULT_ENV_FILE
+        if not path.is_file():
+            return None
+    load_dotenv(path, override=False)
+    return path
+
+
 def _is_api_request() -> bool:
     return request.path.startswith("/api/")
 
 
 def create_app(test_config: dict | None = None) -> Flask:
-    load_dotenv()
+    load_env_file()
     instance_dir = os.environ.get("AISIGNX_INSTANCE_DIR")
     app = Flask(__name__, instance_relative_config=True,
                 instance_path=os.path.abspath(instance_dir) if instance_dir else None)

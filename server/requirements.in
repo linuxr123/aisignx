@@ -11,6 +11,8 @@ email-validator>=2.0,<3
 python-dotenv>=1.0,<2
 tzdata>=2024.1
 Pillow>=10.1
+# cheroot serves HTTP and HTTPS (aisignx/webserver.py). waitress stays for one release as `serve --server waitress`.
+cheroot>=11.1,<12
 waitress>=3.0,<4
 feedparser>=6.0,<7
 segno>=1.6,<2

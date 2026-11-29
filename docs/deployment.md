@@ -16,8 +16,18 @@ In the `server` folder:
 .venv\Scripts\flask --app wsgi serve        # Linux: .venv/bin/flask --app wsgi serve
 ```
 
-Options: `--host` (default `0.0.0.0`, all network interfaces), `--port` (default `5000`) and
-`--threads`. `serve` runs the waitress web server, which works on Windows and Linux.
+Options:
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--host` | `0.0.0.0` | Network interface to listen on (all of them). |
+| `--http-port` (or `--port`) | `AISIGNX_HTTP_PORT`, else `5000` | Plain HTTP port. `0` = no plain HTTP. |
+| `--https-port` | `AISIGNX_HTTPS_PORT`, else none | HTTPS port, served by AiSignX itself with `server.crt` and `server.key` from the TLS folder ([https.md](https.md#built-in-https)). |
+| `--threads` | `AISIGNX_MAX_STREAMS + 16` | Worker threads, for each port. |
+| `--server` | `cheroot` | `waitress` serves plain HTTP exactly as before (no HTTPS). It stays for one release as a way back. |
+
+`serve` runs the cheroot web server, which works on Windows and Linux. With no HTTPS port it
+serves plain HTTP only, as before.
 
 **Threads.** Every screen keeps one live-update connection open, and each open connection keeps
 one server thread busy. `serve` therefore starts `AISIGNX_MAX_STREAMS + 16` threads (66 with the
@@ -25,8 +35,16 @@ default of 50 screens), so the admin pages stay fast. If you have more than 50 s
 `AISIGNX_MAX_STREAMS` in `server/.env` to the number of screens plus a few spare. Screens above
 the limit still work: they get updates through their 30-second heartbeat instead of instantly.
 
-Don't start the app with a bare `waitress-serve wsgi:app`. It uses only 4 threads, and the
-admin stops responding once 4 screens are connected.
+Don't start the app with a bare `waitress-serve wsgi:app` or `cheroot wsgi:app`. They use too few
+threads, and the admin stops responding once a few screens are connected.
+
+**As a service.** `python -m aisignx.service_entry` (in the `server` folder) is what the planned
+Windows setup program will run ([server-installer-design.md](server-installer-design.md)). On each
+start it brings the database up to date, makes a self-signed certificate in the TLS folder when HTTPS
+is on and there is none yet (for the computer's name, `name.local`, its IPv4 addresses and
+localhost; one that is there is kept, because screens pin it), prints a one-time setup link while no
+admin account exists, and then serves. It takes `--host`, `--http-port`, `--https-port` and
+`--threads`, with the same defaults as `serve`. Tested with unit tests only, not yet as a real service.
 
 **One process only.** Run a single server process (with many threads). Live updates and the
 **Reload** button only reach screens connected to the same process. If you run several
@@ -90,8 +108,16 @@ installers write `aisignx.env` instead, see [installing-the-server.md](installin
 service environment, and restart after a change. Nothing here is required: AiSignX runs with
 none of them set.
 
+AiSignX reads **one** settings file: the file named by `AISIGNX_ENV_FILE` when that is set (a
+missing file stops start-up), otherwise `server/.env`. It does not look for a `.env` in any other
+folder. A variable already set in the environment wins over the file.
+
 | Variable | Default | Meaning |
 |---|---|---|
+| `AISIGNX_ENV_FILE` | `server/.env` | The one settings file to read (set it in the service environment, not in a file). |
+| `AISIGNX_HTTP_PORT` | `5000` | Plain HTTP port for `serve` and the service. `0` = none. |
+| `AISIGNX_HTTPS_PORT` | none | HTTPS port for `serve` and the service (built-in HTTPS, [https.md](https.md#built-in-https)). Empty or `0` = none. A value that is not a port stops start-up. |
+| `AISIGNX_TLS_DIR` | `tls` beside `instance/` | `server.crt` and `server.key` for built-in HTTPS or nginx. Not part of backups. |
 | `AISIGNX_SECRET_KEY` | generated | Session signing key. Unset: a random key is made once and kept in `instance/secret_key`. It also encrypts API keys saved on the Plugins page. |
 | `AISIGNX_DATABASE_URL` | SQLite file `instance/aisignx.db` | Any SQLAlchemy URL. With PostgreSQL see [backup.md](backup.md#postgresql). |
 | `AISIGNX_INSTANCE_DIR` | `server/instance` | Folder for the database, `secret_key` and `command_key`. |
@@ -225,8 +251,9 @@ from the internet). It matters more now that screens can be told to reboot or in
 the first time a screen sees the server's command key over plain `http://` it cannot tell a
 fake server from the real one, and API tokens and admin sign-ins cross the network in the
 clear. Sending a Windows password for automatic sign-in is refused over plain `http://` (except
-from the server machine itself). Put a reverse proxy such as Caddy, nginx or IIS in front of AiSignX, then set
-`AISIGNX_PROXY_HOPS=1` and `AISIGNX_SECURE_COOKIES=1`. The proxy must not buffer the screens'
+from the server machine itself). Either let AiSignX serve HTTPS itself (`--https-port` or
+`AISIGNX_HTTPS_PORT`, [https.md](https.md#built-in-https)), or put a reverse proxy such as Caddy, nginx or IIS
+in front of AiSignX, then set `AISIGNX_PROXY_HOPS=1` and `AISIGNX_SECURE_COOKIES=1`. The proxy must not buffer the screens'
 live-update stream. [https.md](https.md) has the full steps and examples for Caddy, nginx, IIS
 and Cloudflare, and how screens and the PowerPoint add-in trust a private certificate.
 

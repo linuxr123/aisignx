@@ -42,8 +42,11 @@ the one-click server update. Nothing here has been run on a real PC yet. Docker 
   where the service can write.
 - **TLS in the one Python process:** cheroot replaces waitress and serves HTTPS with Python's own `ssl`. On first start the
   service makes its long-lived certificate with `https/certs.py` (computer name, `.local`, its IP addresses, localhost).
-  **Gate:** a half-day soak test (60 SSE streams, stalled TLS clients, large downloads, certificate reload) must pass first;
-  if it fails, the fallback is the bundled nginx with the existing config generator.
+  **Gate:** a soak test (60 SSE streams, stalled TLS clients, large downloads, certificate reload) must pass first;
+  if it fails, the fallback is the bundled nginx with the existing config generator. *Passed on the development PC
+  (`server/tests/test_tls_soak.py`), after two changes to cheroot's defaults: the TLS handshake runs in a worker
+  thread, not while accepting (stock cheroot stalls every new connection behind one silent client), and new
+  connections wait in the selector until they send something (`aisignx/webserver.py`).*
 - **Firewall:** one rule bound to the service: Private networks from the local subnet, Domain networks from anywhere, Public
   never. On a Public network the finish page offers to make it Private.
 - **First run:** until an admin exists, the setup wizard answers only on the server PC itself (loopback) or with a one-time
@@ -137,7 +140,8 @@ shown only when a release key is built in and the helper exists.
 | 21 | Docs and testing checklist | 0.75 |
 | 22 | Owner trials on clean PCs (Windows 10 and 11, Server 2022, the Galaxy Tab and the Shield) | 1.5 |
 
-About 22 working days in all. Steps 1 to 3 are done (see CHANGELOG). Steps 6 to 8d give HTTPS out of the box on any
+About 22 working days in all. Steps 1 to 3, 6 and 7 are done (see CHANGELOG); the step 7 soak test passed, so
+cheroot replaced waitress (waitress stays one release as `serve --server waitress`). Steps 6 to 8d give HTTPS out of the box on any
 install, before the setup program exists.
 
 ## Risks

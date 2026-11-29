@@ -2,8 +2,8 @@
 
 Lines look like `2026-11-12T10:00:00Z INFO    aisignx.jobs: message` (UTC). The level
 is the second space-separated token, which the System > Logs viewer filters on.
-Modules log with logging.getLogger(__name__); everything under "aisignx" (app.logger)
-and the "waitress" server logger goes to the file. One process writes the file.
+Modules log with logging.getLogger(__name__); everything under "aisignx" (app.logger, and
+the cheroot web server as "aisignx.webserver") and the "waitress" server logger goes to the file. One process writes the file.
 """
 import logging
 import os

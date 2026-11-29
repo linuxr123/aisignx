@@ -44,6 +44,25 @@ Done since the last plan: the device agent and watchdog, signed commands, the Wi
 ### Fixed 2026-11-14
 - Videos whose MP4 index is at the end of the file (e.g. "sample-10s") stalled on Android and Windows. Uploads are now rewritten with the index at the front (lossless), and the existing file was fixed.
 
+## Unreleased: Built-in HTTPS, service entry (installer plan steps 6-7)
+
+### Changed
+- **cheroot replaces waitress** as the web server of `flask --app wsgi serve`, and can serve **HTTPS itself**:
+  `--https-port 8443` or `AISIGNX_HTTPS_PORT`, with `server.crt` and `server.key` from the TLS folder, next to plain HTTP on
+  `--http-port` (`--port` still works; `AISIGNX_HTTP_PORT`, default 5000, `0` = off). Without an HTTPS port it serves plain
+  HTTP as before. The same threads per port (`AISIGNX_MAX_STREAMS + 16`), proxy headers passed through to
+  `AISIGNX_PROXY_HOPS` as before, live-update streams and Range downloads. A new certificate in the TLS folder is picked up
+  within 30 seconds without a restart. `--server waitress` keeps the old server (plain HTTP only) for one release.
+  Two changes to cheroot's defaults (`aisignx/webserver.py`): the TLS handshake runs in a worker thread (stock cheroot holds
+  up every new connection behind one client that connects and stays silent), and silent connections cost no thread.
+  A soak test (`tests/test_tls_soak.py`, `AISIGNX_SOAK=1`) passed for 21 minutes on the development PC (loopback);
+  **not yet tried with real screens**. See docs/https.md.
+- **One settings file.** The server reads `AISIGNX_ENV_FILE` when it is set (a missing file stops start-up), else
+  `server/.env`, and no longer looks for a `.env` in parent folders or the current folder.
+- **`python -m aisignx.service_entry`**, what the planned Windows service will run: updates the database, makes a
+  self-signed certificate on first start when HTTPS is on, prints a one-time setup link while no admin exists, then serves.
+  Unit-tested only.
+
 ## Unreleased: Options per client type, Android auto-start (3.0.12)
 
 ### Changed

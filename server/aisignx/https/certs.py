@@ -217,3 +217,20 @@ def current(folder: Path, now: dt.datetime | None = None) -> dict | None:
     info["chain_length"] = len(chain)
     info["has_key"] = (folder / KEY_FILE).is_file()
     return info
+
+
+def ensure_self_signed(folder: Path, names: list[str]) -> bool:
+    """Make a self-signed certificate for `names` in `folder` unless a certificate and key are there already.
+    True when one was made. Names that are not valid host names (say a computer name with "_") are left out."""
+    if (folder / CERT_FILE).is_file() and (folder / KEY_FILE).is_file():
+        return False
+    usable = []
+    for name in names:
+        try:
+            usable += clean_names([name])
+        except CertError:
+            continue
+    cert_pem, key_pem = make_self_signed(usable or ["localhost"])
+    chain, key, _ = check_pair(cert_pem, key_pem)
+    store(folder, chain, key)
+    return True

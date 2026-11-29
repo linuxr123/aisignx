@@ -30,17 +30,22 @@ def url(port: int, use_https: bool, hosts: tuple[str, ...], if_needed: bool):
             click.echo("Setup is already done. Sign in with the admin account.")
             return
         raise click.ClickException("Setup is already done: an admin account exists. Sign in with it instead.")
+    make_and_print_link(port, use_https, list(hosts), "flask setup url")
+
+
+def make_and_print_link(port: int, use_https: bool, hosts: list[str], made_by: str, echo=click.echo) -> None:
+    """Make a new setup link (cancelling any older one), record it in the audit log and print it."""
     token = link.create()
-    audit.record("setup.link_created", detail={"port": port, "https": use_https})
+    audit.record("setup.link_created", detail={"port": port, "https": use_https, "by": made_by})
     db.session.commit()
     names = [h.strip() for h in hosts if h.strip()] or link.lan_ipv4()
     names = [n for n in names if n.lower() != "localhost"]
-    click.echo("Finish setup in a browser with this link (valid for 24 hours, until setup is done):")
+    echo("Finish setup in a browser with this link (valid for 24 hours, until setup is done):")
     for line in link.links(token, names + ["localhost"], port, use_https):
-        click.echo(f"  {line}")
+        echo(f"  {line}")
     if not names:
-        click.echo("From another PC, put this server's name or IP address in place of localhost.")
-    click.echo("Making a new link cancels this one.")
+        echo("From another PC, put this server's name or IP address in place of localhost.")
+    echo("Making a new link cancels this one.")
 
 
 def register(app: Flask) -> None:

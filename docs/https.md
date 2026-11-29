@@ -1,8 +1,36 @@
 # HTTPS and reverse proxies
 
-AiSignX itself speaks plain HTTP. For HTTPS, put a reverse proxy in front of it. Use HTTPS when
-the network is not fully trusted: guest Wi-Fi, shared offices, or anything reachable from the
-internet.
+Use HTTPS when the network is not fully trusted: guest Wi-Fi, shared offices, or anything
+reachable from the internet. AiSignX can serve HTTPS itself ([built-in HTTPS](#built-in-https)), or
+you put a reverse proxy such as nginx in front of it.
+
+## Built-in HTTPS
+
+`flask --app wsgi serve --https-port 8443` (or `AISIGNX_HTTPS_PORT=8443` in the settings file) serves
+HTTPS from the AiSignX process itself, with Python's own TLS, next to plain HTTP on `--http-port`
+(default 5000; `--http-port 0` turns plain HTTP off). No nginx needed.
+
+- **Certificate:** `server.crt` (certificate, then any chain) and `server.key` in the TLS folder
+  (`AISIGNX_TLS_DIR`, default `tls` beside `instance`): the same files System > HTTPS and
+  `flask --app wsgi https self-signed` write. `serve` stops with a hint when they are missing;
+  `python -m aisignx.service_entry` makes a self-signed one on its first start.
+- **Changing the certificate** on System > HTTPS needs no restart: the server checks the files every
+  30 seconds and uses the new pair for new connections. A pair that does not load is ignored and the
+  old certificate stays in use.
+- TLS 1.2 and newer only. HTTP/1.1 only (no HTTP/2).
+- Do **not** set `AISIGNX_PROXY_HOPS` for built-in HTTPS: there is no proxy. Set `AISIGNX_SECURE_COOKIES=1`
+  once the admin is used only over HTTPS.
+- Screens: give them the `https://` address and port; a self-signed certificate must be pinned in the
+  apps or trusted ([below](#players-the-add-in-and-a-private-ca)).
+
+How it holds up: a soak test (`server/tests/test_tls_soak.py`, run with `AISIGNX_SOAK=1`) keeps 60
+live-update streams, stalled and half-finished TLS handshakes, slow readers, repeated 200 MB downloads
+with Range requests and a certificate change every minute going against one server for 20 minutes or
+more, and checks that new connections are never held up and no threads leak. That was run on the
+development PC (Windows 11, loopback) only, **not yet with real screens or on other hardware**. A client
+that starts a TLS handshake and then goes quiet holds one worker thread for up to 10 seconds; a client
+that connects and sends nothing holds none. If built-in HTTPS gives trouble, go back to plain HTTP with
+`--server waitress` (exactly the old server) and use nginx below.
 
 ## Quick set-up with nginx (recommended)
 
