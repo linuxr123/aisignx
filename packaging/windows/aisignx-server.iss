@@ -11,12 +11,20 @@
 ;           the service itself migrates the database, makes its CA and certificate and prints the one-time setup
 ;           link, under its own account (no Python runs as administrator);
 ;   finish: the setup link, and a button to open the setup page on this PC.
+; Upgrade: a newer setup over an install stops the service, copies the database (instance\) and settings, switches
+; the junction, starts the new version (which migrates the database) and waits for /healthz over HTTP and HTTPS; on
+; any failure it puts the copy back, switches back and starts the old version (exit 12; 13 if that failed too).
+; The last two versions are kept. An older setup over a newer install is refused.
+; Convert: an install made by scripts\install-server.ps1 (deprecated) is found when setup starts and, if the user
+; agrees (silent: /CONVERT), becomes this one: same data folder and ports, the old task and files retired only after
+; the new service answers, rolled back like an upgrade otherwise. Its data is never deleted.
 ; Uninstall: removes the service, the firewall rules and the program files, and asks whether to keep the data
 ; folder (default: keep; silent: kept unless /PURGE).
 ;
 ; Silent: /VERYSILENT [/DIR=] [/DATADIR=] [/HTTPSPORT=] [/HTTPPORT=] [/LANHTTP=restricted|full] [/NOFFMPEG]
-;         [/NOFIREWALL]. Exit code 10: the files are installed but configuring the service failed; 11: the
-;         service did not answer its health check (see <data>\logs\setup).
+;         [/NOFIREWALL] [/CONVERT] [/DBBACKUPDONE]. Exit code 10: the files are installed but configuring the
+;         service failed; 11: the service did not answer its health check; 12: an upgrade or conversion failed and
+;         was rolled back; 13: rolling back failed too (see <data>\logs\setup).
 
 #ifndef AppVersion
   #error Build with tools\windows-build\Build-ServerSetup.ps1 (AppVersion is not defined)
@@ -93,7 +101,7 @@ SignToolRetryDelay=5000
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
-HelpTextNote=AiSignX options:%n/DATADIR="C:\ProgramData\AiSignX"  data folder%n/HTTPSPORT=8443  /HTTPPORT=5000%n/LANHTTP=restricted|full%n/NOFFMPEG  do not download ffmpeg%n/NOFIREWALL  add no firewall rules%nUninstall: /PURGE also deletes the data folder.
+HelpTextNote=AiSignX options:%n/DATADIR="C:\ProgramData\AiSignX"  data folder%n/HTTPSPORT=8443  /HTTPPORT=5000%n/LANHTTP=restricted|full%n/NOFFMPEG  do not download ffmpeg%n/NOFIREWALL  add no firewall rules%n/CONVERT  convert an install-server.ps1 install%n/DBBACKUPDONE  upgrade a server that uses a database server%nUninstall: /PURGE also deletes the data folder.
 
 [Files]
 Source: "{#BundleDir}\*"; DestDir: "{app}\versions\{#AppVersion}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -106,7 +114,9 @@ Source: "{#WinswExe}"; DestDir: "{app}\service"; DestName: "AiSignX.exe"; Flags:
 #endif
 ; For the checks before anything is copied (extracted to {tmp} only).
 Source: "{#SetupScripts}\Preflight.ps1"; Flags: dontcopy
+Source: "{#SetupScripts}\Get-InstallState.ps1"; Flags: dontcopy
 Source: "{#SetupScripts}\ServerSetup.Common.ps1"; Flags: dontcopy
+Source: "{#SetupScripts}\ServerSetup.Upgrade.ps1"; Flags: dontcopy
 
 [Registry]
 ; Read by later setups (upgrade, repair) and by the uninstaller. Nothing else lives under Software\AiSignX\Server.
@@ -124,6 +134,7 @@ Filename: "{code:GetOpenUrl}"; Description: "Open the AiSignX setup page in the 
 [Code]
 const
   RegKey = 'Software\AiSignX\Server';
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{7E7068F6-E2FF-405F-B900-4C78F6198C70}_is1';
   BadPathChars = '"%&|<>^''#!;=`$*?';
 
 var
@@ -135,6 +146,10 @@ var
   PrevDataDir, FfmpegZip, FfmpegWarning, InstallStatus, InstallError, LanHttp: String;
   SetupLinks, InstallWarnings: TStringList;
   UninstallDataDir: String;
+  { What Get-InstallState.ps1 found when setup started. }
+  StateInstalled, StateCompare, StateLegacyDir, StateLegacyData, StateDatabase, PrevVersion, InstallMode: String;
+  StateLegacyHttp, StateLegacyHttps, StateLegacyNginx: Integer;
+  Converting, PreflightStopped, InstallScriptRan: Boolean;
 
 { ---------- helpers ---------- }
 
@@ -226,6 +241,118 @@ begin
   Result := InstallStatus = 'ok';
 end;
 
+function IsUpgrade: Boolean;
+begin
+  Result := (StateCompare = 'newer') or (StateCompare = 'same');
+end;
+
+{ The HTTPS port a conversion starts from: the old built-in HTTPS port, else nginx's, else the default. }
+function LegacyHttpsDefault: String;
+begin
+  if StateLegacyHttps > 0 then Result := IntToStr(StateLegacyHttps)
+  else if StateLegacyNginx > 0 then Result := IntToStr(StateLegacyNginx)
+  else Result := '8443';
+end;
+
+{ The ffmpeg this install has already is the pinned build (Install-Server.ps1 then keeps it): no download. }
+function ExistingFfmpegMatches: Boolean;
+var
+  Dir: String;
+  S: AnsiString;
+begin
+  Dir := AddBackslash(RemoveBackslashUnlessRoot(WizardDirValue)) + 'current\tools\ffmpeg\';
+  Result := FileExists(Dir + 'ffmpeg.exe') and FileExists(Dir + 'ffprobe.exe') and
+    LoadStringFromFile(Dir + 'SOURCE.txt', S) and (Pos('{#FfmpegSha256}', String(S)) > 0);
+end;
+
+{ Get-InstallState.ps1: what is installed (version, an old install-server.ps1 install, the database kind). }
+function ReadInstallState(var Msg: String): Boolean;
+var
+  Params, ResultFile, Line, Key, Value: String;
+  Code, I, P: Integer;
+  Lines: TArrayOfString;
+begin
+  Result := False;
+  ExtractTemporaryFile('Get-InstallState.ps1');
+  ExtractTemporaryFile('ServerSetup.Common.ps1');
+  ExtractTemporaryFile('ServerSetup.Upgrade.ps1');
+  ResultFile := ExpandConstant('{tmp}\install-state.txt');
+  DeleteFile(ResultFile);
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\Get-InstallState.ps1') + '"' +
+    ' -NewVersion "{#AppVersion}" -ResultFile "' + ResultFile + '"';
+  if not Exec(PowerShellExe, Params, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then begin
+    Msg := 'Could not run Windows PowerShell: ' + SysErrorMessage(Code);
+    Exit;
+  end;
+  if not LoadStringsFromFile(ResultFile, Lines) then begin
+    Msg := 'Get-InstallState.ps1 wrote no result (exit code ' + IntToStr(Code) + ').';
+    Exit;
+  end;
+  Msg := '';
+  for I := 0 to GetArrayLength(Lines) - 1 do begin
+    Line := Lines[I];
+    P := Pos('=', Line);
+    if (P = 0) or (Copy(Line, 1, 1) = '#') then Continue;
+    Key := Copy(Line, 1, P - 1);
+    Value := Copy(Line, P + 1, Length(Line));
+    Log('Install state: ' + Line);
+    if Key = 'installed' then StateInstalled := Value
+    else if Key = 'compare' then StateCompare := Value
+    else if Key = 'legacy' then Converting := Value = '1'
+    else if Key = 'legacy_dir' then StateLegacyDir := Value
+    else if Key = 'legacy_data' then StateLegacyData := Value
+    else if Key = 'legacy_http_port' then StateLegacyHttp := StrToIntDef(Value, 0)
+    else if Key = 'legacy_https_port' then StateLegacyHttps := StrToIntDef(Value, 0)
+    else if Key = 'legacy_nginx_port' then StateLegacyNginx := StrToIntDef(Value, 0)
+    else if Key = 'database' then StateDatabase := Value
+    else if Key = 'error' then Msg := Value;
+  end;
+  Result := (Msg = '') and (StateCompare <> '');
+  if not Result and (Msg = '') then Msg := 'Get-InstallState.ps1 gave no answer.';
+end;
+
+function InitializeSetup: Boolean;
+var
+  Msg: String;
+begin
+  Result := False;
+  if not ReadInstallState(Msg) then begin
+    SuppressibleMsgBox('Setup could not check what is installed on this PC:' + #13#10#13#10 + Msg, mbCriticalError, MB_OK, IDOK);
+    Exit;
+  end;
+  if StateCompare = 'older' then begin
+    SuppressibleMsgBox('AiSignX Server ' + StateInstalled + ' is installed, which is newer than this setup ({#AppVersion}).' + #13#10#13#10 +
+      'Going back to an older version is not supported: its database may not understand the newer one. Nothing was changed.',
+      mbCriticalError, MB_OK, IDOK);
+    Exit;
+  end;
+  if Converting then begin
+    Msg := 'This PC has an AiSignX server that was installed with install-server.ps1 (program in ' + StateLegacyDir +
+      ', data in ' + StateLegacyData + ').';
+    if WizardSilent and not HasSwitch('/CONVERT') then begin
+      Log(Msg + ' Silent setup needs /CONVERT to convert it.');
+      SuppressibleMsgBox(Msg + #13#10#13#10 + 'Run setup with /CONVERT to convert it. Nothing was changed.', mbCriticalError, MB_OK, IDOK);
+      Exit;
+    end;
+    if not WizardSilent and (MsgBox(Msg + #13#10#13#10 +
+        'Convert it to this setup program''s Windows service?' + #13#10#13#10 +
+        '- The data folder (database, media, certificates, settings) stays where it is and is not deleted; a copy ' +
+        'is made first.' + #13#10 +
+        '- The ports stay the same, so paired screens keep working.' + #13#10 +
+        '- The old scheduled task is removed only after the new service answers; if it does not, setup puts the ' +
+        'old server back.' + #13#10#13#10 +
+        'No: setup stops and nothing is changed.', mbConfirmation, MB_YESNO) <> IDYES) then
+      Exit;
+  end;
+  if (StateDatabase = 'external') and (IsUpgrade or Converting) and not HasSwitch('/DBBACKUPDONE') then begin
+    SuppressibleMsgBox('This AiSignX server uses a database server (AISIGNX_DATABASE_URL). Setup can copy and roll back ' +
+      'only the built-in SQLite database.' + #13#10#13#10 + 'Back up the database yourself, then run setup again with ' +
+      '/DBBACKUPDONE. Nothing was changed.', mbCriticalError, MB_OK, IDOK);
+    Exit;
+  end;
+  Result := True;
+end;
+
 { The setup page on this PC: plain HTTP to loopback needs no link and no certificate. }
 function GetOpenUrl(Param: String): String;
 begin
@@ -254,7 +381,11 @@ begin
   if Result = '' then Result := PathError(Data, 'The data folder');
   if (Result = '') and (IsInside(Data, App) or IsInside(App, Data)) then
     Result := 'The data folder and the install folder must be separate folders.';
-  if (Result = '') and (PrevDataDir <> '') and (CompareText(Data, PrevDataDir) <> 0) then
+  { An upgrade or a conversion keeps its data folder: the copy and the rollback are of that folder. }
+  if (Result = '') and (IsUpgrade or Converting) and (PrevDataDir <> '') and (CompareText(Data, PrevDataDir) <> 0) then
+    Result := 'This server keeps its data in ' + PrevDataDir + '. Setup cannot move it during an upgrade or a ' +
+      'conversion (/DATADIR= is for new installs).'
+  else if (Result = '') and (PrevDataDir <> '') and (CompareText(Data, PrevDataDir) <> 0) then
     Log('Note: the data folder changes from ' + PrevDataDir + ' to ' + Data + '; the old one is left as it is.');
   Https := PortValue(GetHttpsPort(''));
   Http := PortValue(GetHttpPort(''));
@@ -283,6 +414,10 @@ begin
     ' -ResultFile "' + ResultFile + '"';
   if Stop then
     Params := Params + ' -Stop';
+  { The old server's ports are free once it is stopped (-Stop -Convert stops it). }
+  if Converting then
+    Params := Params + ' -Convert -FreePorts "' + IntToStr(StateLegacyHttp) + ',' + IntToStr(StateLegacyHttps) + ',' +
+      IntToStr(StateLegacyNginx) + '"';
   Msg := '';
   if not Exec(PowerShellExe, Params, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then begin
     Msg := 'Could not run Windows PowerShell: ' + SysErrorMessage(Code);
@@ -292,6 +427,8 @@ begin
   if LoadStringsFromFile(ResultFile, Lines) and (GetArrayLength(Lines) > 0) then
     Msg := Lines[0];
   Result := Code = 0;
+  if Stop then
+    PreflightStopped := True;   { even on a failure: it may have stopped something }
   if not Result and (Msg = '') then
     Msg := 'The checks before installing failed (exit code ' + IntToStr(Code) + ').';
   Log('Preflight (stop=' + IntToStr(Ord(Stop)) + '): exit ' + IntToStr(Code) + ', ' + Msg);
@@ -304,6 +441,7 @@ begin
   SetupLinks := TStringList.Create;
   InstallWarnings := TStringList.Create;
   PrevDataDir := RegValue('DataDir', '');
+  if Converting then PrevDataDir := StateLegacyData;
   LanHttp := Lowercase(Trim(ExpandConstant('{param:LANHTTP|}')));
 
   DataDirPage := CreateInputDirPage(wpSelectDir, 'Data folder', 'Where should AiSignX keep its data?',
@@ -311,16 +449,30 @@ begin
     'service can open this folder.' + #13#10#13#10 +
     'Uninstalling asks whether to keep it, so a later install can use your data again.', False, '');
   DataDirPage.Add('');
-  DataDirPage.Values[0] := ExpandConstant('{param:DATADIR|' + RegValue('DataDir', ExpandConstant('{commonappdata}\AiSignX')) + '}');
+  if Converting then
+    DataDirPage.Values[0] := ExpandConstant('{param:DATADIR|' + StateLegacyData + '}')
+  else
+    DataDirPage.Values[0] := ExpandConstant('{param:DATADIR|' + RegValue('DataDir', ExpandConstant('{commonappdata}\AiSignX')) + '}');
 
-  PortsPage := CreateInputQueryPage(DataDirPage.ID, 'Ports', 'Which ports should the server use?',
-    'Screens and browsers connect over HTTPS. The plain HTTP port serves only what must stay plain (the tablet ' +
-    'set-up QR code, checksum-checked downloads, the health check) and everything to this PC itself.' + #13#10 +
-    'Setup checks that both ports are free.');
+  if Converting then
+    PortsPage := CreateInputQueryPage(DataDirPage.ID, 'Ports', 'Which ports should the server use?',
+      'These are the ports of the old server, so paired screens keep working. Change them only if you will ' +
+      'pair the screens again.' + #13#10 +
+      'Screens paired over plain HTTP keep using it (it stays fully open); new screens should use HTTPS.')
+  else
+    PortsPage := CreateInputQueryPage(DataDirPage.ID, 'Ports', 'Which ports should the server use?',
+      'Screens and browsers connect over HTTPS. The plain HTTP port serves only what must stay plain (the tablet ' +
+      'set-up QR code, checksum-checked downloads, the health check) and everything to this PC itself.' + #13#10 +
+      'Setup checks that both ports are free.');
   PortsPage.Add('&HTTPS port:', False);
-  PortsPage.Add('&Plain HTTP port (restricted):', False);
-  PortsPage.Values[0] := ExpandConstant('{param:HTTPSPORT|' + RegValue('HttpsPort', '8443') + '}');
-  PortsPage.Values[1] := ExpandConstant('{param:HTTPPORT|' + RegValue('HttpPort', '5000') + '}');
+  PortsPage.Add('&Plain HTTP port:', False);
+  if Converting then begin
+    PortsPage.Values[0] := ExpandConstant('{param:HTTPSPORT|' + LegacyHttpsDefault + '}');
+    PortsPage.Values[1] := ExpandConstant('{param:HTTPPORT|' + IntToStr(StateLegacyHttp) + '}');
+  end else begin
+    PortsPage.Values[0] := ExpandConstant('{param:HTTPSPORT|' + RegValue('HttpsPort', '8443') + '}');
+    PortsPage.Values[1] := ExpandConstant('{param:HTTPPORT|' + RegValue('HttpPort', '5000') + '}');
+  end;
 
   OptionsPage := CreateInputOptionPage(PortsPage.ID, 'Options', 'Firewall and video tools',
     'ffmpeg {#FfmpegVersion} is downloaded from its publisher (gyan.dev, about {#FfmpegMB} MB) and checked against ' +
@@ -345,7 +497,7 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  { An existing install keeps its data folder (change it with /DATADIR=). }
+  { An existing install keeps its data folder (an upgrade or a conversion cannot move it). }
   Result := (PageID = DataDirPage.ID) and (PrevDataDir <> '') and (ExpandConstant('{param:DATADIR|}') = '');
 end;
 
@@ -371,7 +523,9 @@ begin
   end else if CurPageID = wpReady then begin
     FfmpegZip := '';
     FfmpegWarning := '';
-    if WantFfmpeg then begin
+    if WantFfmpeg and ExistingFfmpegMatches then
+      Log('ffmpeg: this install already has the pinned build; no download.')
+    else if WantFfmpeg then begin
       DownloadPage.Clear;
       { Inno checks the SHA-256 while downloading; Install-Server.ps1 checks size and SHA-256 again. }
       DownloadPage.Add('{#FfmpegUrl}', '{#FfmpegFile}', '{#FfmpegSha256}');
@@ -424,8 +578,16 @@ begin
   if WantFirewall then Params := Params + ' -Firewall';
   if LanHttp <> '' then Params := Params + ' -LanHttp ' + LanHttp;
   if FfmpegZip <> '' then Params := Params + ' -FfmpegZip "' + FfmpegZip + '"';
+  if Converting then Params := Params + ' -Convert';
+  if HasSwitch('/DBBACKUPDONE') then Params := Params + ' -DbBackupDone';
   Log('Running Install-Server.ps1 ' + Params);
-  WizardForm.StatusLabel.Caption := 'Setting up and starting the AiSignX service (this can take a minute)...';
+  if Converting then
+    WizardForm.StatusLabel.Caption := 'Converting the old server and starting the AiSignX service (this can take a few minutes)...'
+  else if IsUpgrade then
+    WizardForm.StatusLabel.Caption := 'Copying the database, then starting the new version (this can take a few minutes)...'
+  else
+    WizardForm.StatusLabel.Caption := 'Setting up and starting the AiSignX service (this can take a minute)...';
+  InstallScriptRan := True;
   InstallStatus := 'error';
   InstallError := '';
   if not Exec(PowerShellExe, Params, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code) then begin
@@ -441,14 +603,30 @@ begin
         if Key = 'status' then InstallStatus := Value
         else if Key = 'error' then InstallError := Value
         else if Key = 'warning' then InstallWarnings.Add(Value)
-        else if Key = 'link' then SetupLinks.Add(Value);
+        else if Key = 'link' then SetupLinks.Add(Value)
+        else if Key = 'previous' then PrevVersion := Value
+        else if Key = 'mode' then InstallMode := Value;
         Log('Install-Server.ps1: ' + Line);
       end;
     if (Code <> 0) and (InstallError = '') then
       InstallError := 'Install-Server.ps1 failed with exit code ' + IntToStr(Code) + '.';
   end;
   if FfmpegWarning <> '' then InstallWarnings.Insert(0, FfmpegWarning);
-  if InstallError <> '' then begin
+  if (InstallStatus = 'rolledback') or (InstallStatus = 'rollbackfailed') then begin
+    { The registry and the Apps list name the version that runs again (Inno wrote the new one). }
+    if PrevVersion <> '' then begin
+      RegWriteStringValue(HKLM, RegKey, 'Version', PrevVersion);
+      RegWriteStringValue(HKLM, UninstallKey, 'DisplayVersion', PrevVersion);
+      RegWriteStringValue(HKLM, UninstallKey, 'DisplayName', 'AiSignX Server');
+    end;
+    if InstallStatus = 'rolledback' then
+      SuppressibleMsgBox('The ' + InstallMode + ' did not work, so setup undid it:' + #13#10#13#10 + InstallError + #13#10#13#10 +
+        'The log is in ' + GetDataDir('') + '\logs\setup.', mbError, MB_OK, IDOK)
+    else
+      SuppressibleMsgBox('The ' + InstallMode + ' did not work, and undoing it did not fully work either:' + #13#10#13#10 +
+        InstallError + #13#10#13#10 + 'The data copy is in ' + GetDataDir('') + '\backups (pre-upgrade-... or pre-convert-...). ' +
+        'The log is in ' + GetDataDir('') + '\logs\setup.', mbCriticalError, MB_OK, IDOK);
+  end else if InstallError <> '' then begin
     InstallStatus := 'error';
     SuppressibleMsgBox('The files are installed, but setting up the AiSignX service failed:' + #13#10#13#10 +
       InstallError + #13#10#13#10 + 'The log is in ' + GetDataDir('') + '\logs\setup. Fix the cause and run setup again.', mbCriticalError, MB_OK, IDOK);
@@ -465,7 +643,9 @@ function GetCustomSetupExitCode: Integer;
 begin
   Result := 0;
   if InstallStatus = 'error' then Result := 10
-  else if InstallStatus = 'nohealth' then Result := 11;
+  else if InstallStatus = 'nohealth' then Result := 11
+  else if InstallStatus = 'rolledback' then Result := 12
+  else if InstallStatus = 'rollbackfailed' then Result := 13;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
@@ -474,8 +654,18 @@ var
   I: Integer;
 begin
   if CurPageID <> wpFinished then Exit;
-  if InstallStatus = 'ok' then
+  if (InstallStatus = 'ok') and (InstallMode = 'convert') then
+    S := 'The old AiSignX server is converted: AiSignX Server {#AppVersion} runs as a Windows service with the same ' +
+      'data and ports. The old program files are in ' + RemoveBackslashUnlessRoot(WizardDirValue) + '\legacy (delete them ' +
+      'when you are happy).'
+  else if (InstallStatus = 'ok') and (InstallMode = 'upgrade') then
+    S := 'AiSignX Server is upgraded from ' + PrevVersion + ' to {#AppVersion} and running.'
+  else if InstallStatus = 'ok' then
     S := 'AiSignX Server is installed and running.'
+  else if InstallStatus = 'rolledback' then
+    S := 'The ' + InstallMode + ' did not work and was undone; the previous server runs again. ' + InstallError
+  else if InstallStatus = 'rollbackfailed' then
+    S := 'The ' + InstallMode + ' did not work, and undoing it did not fully work either: ' + InstallError
   else if InstallStatus = 'nohealth' then
     S := 'AiSignX Server is installed, but it did not answer yet. Look in ' + GetDataDir('') + '\logs.'
   else
@@ -504,7 +694,19 @@ begin
 end;
 
 procedure DeinitializeSetup;
+var
+  Params: String;
+  Code: Integer;
 begin
+  { Setup stopped the old server (PrepareToInstall) but ended before Install-Server.ps1 ran (cancelled, or the copy
+    failed): start the old server again. }
+  if PreflightStopped and not InstallScriptRan then begin
+    Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\Preflight.ps1') + '"' +
+      ' -Restart -ResultFile "' + ExpandConstant('{tmp}\restart.txt') + '"';
+    if Converting then Params := Params + ' -Convert';
+    Log('Starting the old server again: Preflight.ps1 ' + Params);
+    Exec(PowerShellExe, Params, ExpandConstant('{tmp}'), SW_HIDE, ewWaitUntilTerminated, Code);
+  end;
   if SetupLinks <> nil then SetupLinks.Free;
   if InstallWarnings <> nil then InstallWarnings.Free;
 end;
