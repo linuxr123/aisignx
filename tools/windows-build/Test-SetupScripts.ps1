@@ -82,4 +82,6 @@ $r = Join-Path $Work 'pre.txt'
 if ($LASTEXITCODE -notin 0, 3) { throw "Preflight exit $LASTEXITCODE" }
 "preflight: exit $LASTEXITCODE ($(Get-Content $r))"
 cmd /c rmdir /s /q "$Work"
+# Upgrade, rollback and conversion helpers.
+& (Join-Path $PSScriptRoot 'Test-UpgradeHelpers.ps1') -Repo $Repo
 'All setup script checks passed.'

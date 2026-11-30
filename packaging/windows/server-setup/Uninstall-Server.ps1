@@ -5,7 +5,8 @@
 
 .DESCRIPTION
     Stops and removes the AiSignX service, removes the "AiSignX Server" firewall rules, the junction
-    <install>\current, the whole versions\ folder (with ffmpeg and aisignx-env-file.txt, which setup added) and
+    <install>\current, the whole versions\ folder (with ffmpeg and aisignx-env-file.txt, which setup added), the
+    old install-server.ps1 program files a conversion moved to <install>\legacy, and
     the files beside the wrapper (service\AiSignX.xml and WinSW's own files). The uninstaller then deletes the
     rest of the program files it installed (scripts\, the wrapper). The data folder is kept unless -PurgeData is given (the uninstaller asks; silent: /PURGE).
     Nothing outside <install> and the data folder is touched (the parent AiSignX folder may hold the Windows agent).
@@ -42,6 +43,8 @@ if (Test-Path -LiteralPath $service) {
 # versions\ holds only program files (the installed ones, ffmpeg, aisignx-env-file.txt, any __pycache__ an admin's
 # flask command made): remove it whole. rmdir never follows a junction or link it meets.
 Remove-Tree (Join-Path $InstallDir 'versions')
+# The old install-server.ps1 program files a conversion moved here (kept for one release; no data in them).
+Remove-Tree (Join-Path $InstallDir 'legacy')
 Write-Step 'Removed the service, the firewall rules and the files setup added.'
 
 if ($PurgeData -and $DataDir) {
