@@ -1,8 +1,14 @@
 <#
 .SYNOPSIS
-  Installs the AiSignX server on Windows so that it starts with the computer.
+  DEPRECATED: installs the AiSignX server on Windows so that it starts with the computer.
 
 .DESCRIPTION
+  DEPRECATED. Use the setup program, AiSignX-Server-Setup-<version>.exe (docs\server-setup.md). It finds an install
+  made by this script and converts it to a Windows service, keeping the data folder and the ports. This script still
+  works for one more release and is then kept for development only. It refuses to run on a PC where the setup
+  program's AiSignX service exists.
+
+
   Copies the server to Program Files, makes a Python environment, keeps your data separate in
   ProgramData, and registers a Scheduled Task that runs the server at start-up as the low-privilege
   "LOCAL SERVICE" account and restarts it if it stops. It also opens the port in the Windows Firewall
@@ -129,6 +135,12 @@ function Remove-NginxUpdateTask {
     }
 }
 
+Write-Host 'install-server.ps1 is deprecated: use the setup program AiSignX-Server-Setup-<version>.exe, which converts this install (docs\server-setup.md).' -ForegroundColor Yellow
+# After the setup program installed (or converted) the server, this script must not touch it: its -Uninstall -Purge
+# would delete the data folder the AiSignX service now uses.
+if (Get-Service -Name 'AiSignX' -ErrorAction SilentlyContinue) {
+    throw 'This PC has the AiSignX service of the setup program. Use the setup program (or Settings > Apps > AiSignX Server) instead of install-server.ps1.'
+}
 if ($Port -lt 1 -or $Port -gt 65535) { throw '-Port must be a number from 1 to 65535.' }
 if ($HttpsPort -lt 0 -or $HttpsPort -gt 65535 -or ($HttpsPort -and $HttpsPort -eq $Port)) { throw '-HttpsPort must be 0 (none) or a port from 1 to 65535 other than -Port.' }
 if ($Https) { $HttpsPort = 0 }   # nginx serves HTTPS (setup-nginx.ps1); no second HTTPS listener in the server
