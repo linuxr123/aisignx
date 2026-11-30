@@ -44,6 +44,14 @@ Done since the last plan: the device agent and watchdog, signed commands, the Wi
 ### Fixed 2026-11-14
 - Videos whose MP4 index is at the end of the file (e.g. "sample-10s") stalled on Android and Windows. Uploads are now rewritten with the index at the front (lossless), and the existing file was fixed.
 
+## Test pre-release v3.0.0b1 (server 3.0.0b1, Android 3.0.13, Windows app 3.7.1)
+
+- The server version is now `3.0.0b1` (a PEP 440 beta), so the final `3.0.0` counts as newer and upgrades over it.
+- This is a test build for real hardware. It is not on GitHub's "latest" release, so the update check ignores it.
+- Built and signed on the build PC only. The server setup program has not been installed on a real PC yet.
+- Signed with the self-signed AiSignX code-signing certificate, so Windows shows "unknown publisher".
+- No `release.json` for this build: `release-sign.py` takes plain x.y.z versions only, and the release key does not exist yet.
+
 ## Unreleased: server setup upgrades with rollback, and converting an install-server.ps1 install (installer plan steps 15-16)
 
 Built, compiled and signed on the build PC only. No upgrade, rollback or conversion has been run: they need

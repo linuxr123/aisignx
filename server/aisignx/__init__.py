@@ -8,7 +8,7 @@ from flask import Flask, redirect, request, url_for
 from .config import build_config
 from .extensions import csrf, db, login_manager, migrate
 
-__version__ = "3.0.0.dev0"
+__version__ = "3.0.0b1"
 
 # Endpoints reachable before the first admin account exists.
 _SETUP_EXEMPT = {"setup.wizard", "static", "main.healthz", "https_ca.ca_certificate"}
