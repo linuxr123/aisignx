@@ -156,6 +156,34 @@ Assert-Equal $back['AISIGNX_SMTP_PASSWORD'] 'p w' 'round trip'
 Assert-Equal $back['AISIGNX_LAN_HTTP'] 'full' 'round trip lan'
 'legacy settings: ok'
 
+# ---- Is the old install what an administrator made (Get-LegacyProblem)? Here this user counts as trusted.
+foreach ($u in 'NT AUTHORITY\LOCAL SERVICE', 'LOCAL SERVICE', 'S-1-5-19') { Assert-Equal (Test-LegacyTaskPrincipal $u) $true "task as $u" }
+foreach ($u in 'SYSTEM', "$env:USERDOMAIN\$env:USERNAME", '', 'nobody-here-x') { Assert-Equal (Test-LegacyTaskPrincipal $u) $false "task as '$u'" }
+$li = Read-LegacyRunner $runner
+Assert-Like (Get-LegacyProblem $li) '*does not have the rules install-server.ps1 set*' 'legacy data folder without LOCAL SERVICE rules'
+Assert-Equal (Test-LegacyAccess $legacyData) $false 'no legacy access yet'
+& icacls.exe $legacyData /grant '*S-1-5-19:(OI)(CI)(IO)M' '*S-1-5-19:(RX,W)' /Q | Out-Null
+Assert-Equal (Test-LegacyAccess $legacyData) $true 'legacy access'
+Assert-Equal (Get-LegacyProblem $li) '' 'legacy install accepted'
+$fake = [pscustomobject]@{} ; foreach ($p in $li.PSObject.Properties) { $fake | Add-Member $p.Name $p.Value }
+$fake.Venv = Join-Path $Work 'elsewhere\venv'
+Assert-Like (Get-LegacyProblem $fake) '*runs*elsewhere\venv*not in*' 'venv outside the old program folder'
+$fake.Venv = $li.Venv; $fake.EnvFile = Join-Path $legacyData 'missing.env'
+Assert-Like (Get-LegacyProblem $fake) '*missing.env is missing*' 'no aisignx.env'
+$fake.EnvFile = $li.EnvFile; $fake.Runner = Join-Path $legacyDir 'none.ps1'
+Assert-Like (Get-LegacyProblem $fake) '*not a plain file*' 'no runner'
+& icacls.exe $runner /grant '*S-1-5-32-545:(W)' /Q | Out-Null
+Assert-Like (Get-LegacyProblem $li) '*Users may change*run-server.ps1*' 'runner writable by Users'
+& icacls.exe $runner /remove '*S-1-5-32-545' /Q | Out-Null
+& icacls.exe $legacyDir /grant '*S-1-5-32-545:(AD)' /Q | Out-Null
+Assert-Like (Get-LegacyProblem $li) '*old program folder is not safe*Users may change*' 'old program folder writable by Users'
+& icacls.exe $legacyDir /remove '*S-1-5-32-545' /Q | Out-Null
+$script:SetupTestSid = ''
+Assert-Like (Get-LegacyProblem $li) '*not owned by Administrators or SYSTEM*' 'runner owned by a user'
+$script:SetupTestSid = $me
+Assert-Equal (Get-LegacyProblem $li) '' 'legacy install accepted again'
+'legacy trust: ok'
+
 # ---- Data copy and putting it back, never through a junction.
 $data = Join-Path $Work 'data'
 $outside = Join-Path $Work 'outside'
@@ -215,6 +243,19 @@ New-Item -ItemType Directory (Join-Path $data2 'instance') -Force | Out-Null
 New-Item -ItemType Junction -Path (Join-Path $data2 'setup-backups') -Target $outside | Out-Null
 Assert-Throws { New-DataSnapshot $data2 'pre-upgrade-a-b' @('instance') } '*link*' 'linked setup-backups'
 cmd /c rmdir (Join-Path $data2 'setup-backups')
+# An existing setup-backups with a rule for LOCAL SERVICE (made before a conversion): the rule goes; an item in it
+# with such a rule is refused.
+$sb = Join-Path $data2 'setup-backups'
+New-Item -ItemType Directory $sb | Out-Null
+& icacls.exe $sb /grant '*S-1-5-19:(OI)(CI)M' /Q | Out-Null
+[void](Protect-SetupBackups $data2)
+$sbSids = @((Get-Acl $sb).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier]) | ForEach-Object { $_.IdentityReference.Value } | Sort-Object -Unique)
+Assert-Equal ($sbSids -join ',') ((@($SidAdmins, $SidSystem, $me) | Sort-Object) -join ',') 'other rules removed from setup-backups'
+New-Item -ItemType Directory (Join-Path $sb 'pre-convert-x-20260101-000000') | Out-Null
+& icacls.exe (Join-Path $sb 'pre-convert-x-20260101-000000') /grant '*S-1-5-19:(OI)(CI)M' /Q | Out-Null
+Assert-Throws { Protect-SetupBackups $data2 } '*give other accounts rights*pre-convert-x-20260101-000000 (*LOCAL SERVICE)*' 'item with a LOCAL SERVICE rule refused'
+Assert-Throws { New-DataSnapshot $data2 'pre-upgrade-a-b' @('instance') } '*give other accounts rights*' 'no copy into an open setup-backups'
+cmd /c rmdir /s /q "$sb"
 # Pruning keeps the newest three.
 foreach ($n in 1..4) { $d = Join-Path $data "setup-backups\pre-upgrade-x-y-2026010$n-000000"; New-Item -ItemType Directory $d | Out-Null; '' | Set-Content (Join-Path $d 'snapshot.txt') }
 New-Item -ItemType Directory (Join-Path $data 'setup-backups\pre-upgrade-not-a-snapshot') | Out-Null
@@ -357,6 +398,14 @@ $want = @(
     "icacls.exe $tree /setowner *$SidAdmins /L /Q",
     "icacls.exe $tree /inheritance:r /grant:r *${SidAdmins}:(OI)(CI)F *${SidSystem}:(OI)(CI)F *$(Get-ServiceSid 'AiSignX'):(OI)(CI)RX /L /Q")
 Assert-Equal ($log -join ' | ') ($want -join ' | ') 'tree owner and lock commands'
+$script:SetupDryRun = $true; $script:SetupDryRunLog.Clear()
+Set-TreeOwner $tree -Reset
+$script:SetupDryRun = $false
+$want = @(
+    "icacls.exe $tree /setowner *$SidAdmins /L /Q", "icacls.exe $tree\* /setowner *$SidAdmins /L /Q", "icacls.exe $tree\* /reset /L /Q",
+    "icacls.exe $tree\a\* /setowner *$SidAdmins /L /Q", "icacls.exe $tree\a\* /reset /L /Q",
+    "icacls.exe $tree\a\b\* /setowner *$SidAdmins /L /Q", "icacls.exe $tree\a\b\* /reset /L /Q")
+Assert-Equal (@($script:SetupDryRunLog) -join ' | ') ($want -join ' | ') 'tree owner with reset'
 'folder checks: ok'
 
 # ---- Health probe: loopback only; a closed port is 0; a 200 from a tiny listener.

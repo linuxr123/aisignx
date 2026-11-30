@@ -14,8 +14,10 @@
       tls\ca.key and tls\server.key (made by the service on its first start) inherit that: readable only by the
       service, Administrators and SYSTEM. An OWNER RIGHTS rule there takes away the owner's implicit right to
       change permissions, so files the service makes (and owns) stay under these rules.
-      Everything in instance\, tls\ and config\ is owned by Administrators (per item, links not followed), so a
-      converted install's files no longer belong to LOCAL SERVICE.
+      Everything in instance\, tls\ and config\ is owned by Administrators and has only the rules its folder
+      hands down (per item, links not followed), so a converted install's files no longer belong to LOCAL
+      SERVICE and keep no rule it added. In the other folders only the owner of a converted install's items
+      changes (Install-Server.ps1).
       setup-backups\ (setup's own data copies) keeps its own rules: Administrators and SYSTEM only.
 
     The data folder itself is locked first (Lock-DataRoot: never reset, so it never inherits ProgramData's rules
@@ -67,11 +69,8 @@ $config = Join-Path $DataDir 'config'
 Set-Permissions $config /setowner "*$SidAdmins"
 Set-Permissions $config /reset      # inherits: Administrators, SYSTEM full; the service read only
 $envFile = Join-Path $config 'aisignx.env'
-if (Test-Path -LiteralPath $envFile) {
-    Assert-NotLink $envFile
-    Set-Permissions $envFile /reset
-}
-Set-TreeOwner $config
+if (Test-Path -LiteralPath $envFile) { Assert-NotLink $envFile }
+Set-TreeOwner $config -Reset   # aisignx.env and the marker: only the rules config\ hands down
 
 foreach ($d in $WritableDataDirs) {
     $full = Join-Path $DataDir $d
@@ -81,16 +80,16 @@ foreach ($d in $WritableDataDirs) {
     # OWNER RIGHTS: an item's owner (the service, for what it makes) gets only RX from owning it, not WRITE_DAC.
     Set-Permissions $full /grant "*${svc}:(RX,W)" "*${svc}:(OI)(CI)(IO)M" "*${SidOwnerRights}:(OI)(CI)(IO)RX"
 }
-# The database, secret keys and certificate keys: owned by Administrators, not by whoever made them.
-foreach ($d in 'instance', 'tls') { Set-TreeOwner (Join-Path $DataDir $d) }
-
-# Key files from an earlier install: back to the inherited rules of tls\ (no explicit rules).
+# Key files must be plain files.
 foreach ($k in 'ca.key', 'server.key') {
     $kf = Join-Path (Join-Path $DataDir 'tls') $k
     if (-not (Test-Path -LiteralPath $kf)) { continue }
     if ((Test-Link $kf) -or (Get-Item -LiteralPath $kf -Force).PSIsContainer) { throw "$kf is not a plain file. Check the tls folder." }
-    Set-Permissions $kf /reset
 }
+# The database, secret keys and certificate keys: owned by Administrators, not by whoever made them, and only the
+# rules their folder hands down (explicit rules an earlier owner added, such as LOCAL SERVICE on a converted
+# install, go; the key files then inherit tls\'s private rules).
+foreach ($d in 'instance', 'tls') { Set-TreeOwner (Join-Path $DataDir $d) -Reset }
 
 if ($DryRun) { $script:SetupDryRunLog | ForEach-Object { Write-Host "  [dry run] $_" } }
 Write-Host "    Service account NT SERVICE\$ServiceName ($svc): read-only program folder, writes only in its data folders."

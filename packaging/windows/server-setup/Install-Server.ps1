@@ -13,7 +13,9 @@
       convert  -Convert: an install made by scripts\install-server.ps1 (scheduled task, venv) becomes this one.
     In this order:
       0. checks the install folder (the folders above it give no one else write rights, everything in it is owned
-         by Administrators, SYSTEM or TrustedInstaller) and that an existing AiSignX service runs from it;
+         by Administrators, SYSTEM or TrustedInstaller) and that an existing AiSignX service runs from it; a
+         refusal here starts the old server again (Preflight stopped it); convert: the old install must be what
+         an administrator made (Get-LegacyProblem: its run-server.ps1, program folder and data folder);
       1. checks the data folder (ServerSetup.Folders.ps1: new, empty, or marked by setup; not a link; owned by
          Administrators or SYSTEM; no rights for Users or Everyone; no player files), makes it if needed and locks
          it before anything is made in it, refuses any item in it owned by another account (convert: takes over
@@ -73,7 +75,7 @@ function Write-ServiceXml([string]$VersionDir) {
 $transcript = $false
 $mode = 'fresh'; $prevTarget = ''; $prevVersion = ''; $legacy = $null; $snapshot = ''; $hasService = $false
 $stoppedOld = $false; $wroteSettings = $false; $switched = $false; $serviceCreated = $false; $startedNew = $false
-$lockedData = $false; $restartService = $false
+$lockedData = $false; $restartService = $false; $hadLocalService = $false
 
 function Invoke-Rollback {
     # Undo steps 3 to 8 (see the description). Returns '' when the old server answers again, else what went wrong.
@@ -89,7 +91,7 @@ function Invoke-Rollback {
         catch { $problems.Add("putting back the data copy $snapshot ($($_.Exception.Message)); copy it back by hand before starting the server") }
     }
     if ($mode -eq 'convert') {
-        try { Restore-LegacyAccess $DataDir } catch { $problems.Add("restoring the old data folder permissions: $($_.Exception.Message)") }
+        try { if ($hadLocalService) { Restore-LegacyAccess $DataDir } } catch { $problems.Add("restoring the old data folder permissions: $($_.Exception.Message)") }
         try { Start-LegacyServer $legacy } catch { $problems.Add("starting the old server: $($_.Exception.Message)") }
         Initialize-HealthProbe
         $ok = $false
@@ -135,9 +137,10 @@ try {
 
     # 0. The install folder, before anything in it runs as administrator (the WinSW wrapper, step 6).
     $hasService = [bool](Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)
+    # Preflight -Stop stopped the old server already: a refusal from here on (the mode is not known yet) starts it again.
+    if ($hasService -or $Convert) { $restartService = $true }
     $servicePath = if ($hasService) { Get-ServicePathName } else { '' }
     if ($servicePath -and -not (Test-ServiceInFolder $servicePath $InstallDir)) {
-        $restartService = $true
         throw "The AiSignX service runs $servicePath, which is not in $InstallDir. Setup upgrades an install only in its own folder: run setup again without /DIR=, or uninstall that server first."
     }
     $problem = Get-InstallDirProblem $InstallDir -AfterCopy
@@ -154,6 +157,8 @@ try {
         $mode = 'convert'
         $legacy = Find-LegacyInstall
         if (-not $legacy) { throw 'No install made by install-server.ps1 was found, so there is nothing to convert.' }
+        $problem = Get-LegacyProblem $legacy
+        if ($problem) { throw "Setup does not convert this install: $problem" }
         if ($hasService) { throw "The $ServiceName service exists already, so this PC is not an install-server.ps1 install any more." }
         if ($legacy.DataDir -ine $DataDir) { throw "The old install keeps its data in $($legacy.DataDir); a conversion keeps that folder (setup was given $DataDir)." }
         if ($InstallDir -ieq $legacy.InstallDir -or (Test-Inside $legacy.App $InstallDir) -or (Test-Inside $legacy.Venv $InstallDir)) { throw "Install into a folder of its own (such as $($legacy.InstallDir)\Server), not over the old install." }
@@ -172,7 +177,11 @@ try {
     $dataMode = if ($mode -eq 'convert') { 'convert' } elseif ($mode -eq 'fresh') { 'fresh' } else { 'existing' }
     $problem = Get-DataDirProblem $DataDir $dataMode $regId $DataDir
     if ($problem) { throw $problem }
-    if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir | Out-Null }
+    if (Test-Path -LiteralPath $DataDir) {
+        # Before setup changes its rules (convert: LOCAL SERVICE's items are taken over below).
+        Assert-DataOwners $DataDir -AllowLocalService:($mode -eq 'convert')
+        $hadLocalService = Test-LegacyAccess $DataDir
+    } else { New-Item -ItemType Directory -Path $DataDir | Out-Null }
     Lock-DataRoot $DataDir
     $lockedData = $true
     if ($mode -eq 'convert') {
@@ -351,9 +360,10 @@ try {
         # stopped the old server, so start it again.
         if (($mode -ne 'fresh' -or $restartService) -and -not $switched) {
             try {
-                if ($mode -eq 'convert') {
-                    # Step 1 may have locked the data folder: give the old server (LOCAL SERVICE) its access back.
-                    if ($lockedData) { Restore-LegacyAccess $DataDir }
+                if ($Convert) {
+                    # Step 1 may have locked the data folder: give the old server (LOCAL SERVICE) back the access it had.
+                    if ($lockedData -and $hadLocalService) { Restore-LegacyAccess $DataDir }
+                    if (-not $legacy) { $legacy = Find-LegacyInstall }   # refused at step 0, before the mode was set
                     if ($legacy) { Start-LegacyServer $legacy }
                 }
                 elseif ($hasService) { Start-Service -Name $ServiceName -ErrorAction Stop }

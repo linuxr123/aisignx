@@ -67,6 +67,14 @@ function Set-Permissions {
     Invoke-Checked 'icacls.exe' (@($args) + @('/L', '/Q')) "icacls $($args -join ' ')"
 }
 
+function Remove-OtherRules([string]$Path, [string[]]$Keep) {
+    # Removes every explicit rule on $Path for an account not in $Keep (icacls /remove: grant and deny rules).
+    if ($script:SetupDryRun) { return }
+    $others = @((Get-Acl -LiteralPath $Path).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+        ForEach-Object { $_.IdentityReference.Value } | Where-Object { $Keep -notcontains $_ } | Sort-Object -Unique)
+    foreach ($s in $others) { Set-Permissions $Path /remove "*$s" }
+}
+
 function Test-Link([string]$Path) {
     (Test-Path -LiteralPath $Path) -and [bool]((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
 }

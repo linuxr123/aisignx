@@ -87,6 +87,17 @@ foreach ($must in "icacls.exe $dd /setowner *$SidAdmins /L /Q",
     if (-not ($out | Where-Object { $_.EndsWith("[dry run] $must") })) { throw "Set-ServerAccess dry run lacks: $must`n$($out -join "`n")" }
 }
 if ($out | Where-Object { $_.Contains("icacls.exe $dd /reset") }) { throw 'Set-ServerAccess resets the data folder itself (it would inherit ProgramData''s rules for a moment).' }
+# A data folder with files: everything in instance, tls and config gets owner Administrators and only inherited rules.
+$dd = Join-Path $Work 'data-dry'
+foreach ($d in @('config') + $WritableDataDirs) { New-Item -ItemType Directory (Join-Path $dd $d) -Force | Out-Null }
+foreach ($f in 'instance\aisignx.db', 'tls\server.key', 'config\aisignx.env', 'uploads\a.png') { 'x' | Set-Content (Join-Path $dd $f) }
+$out = @(& (Join-Path $dir 'Set-ServerAccess.ps1') -InstallDir 'C:\Program Files\AiSignX\Server' -DataDir $dd -DryRun 6>&1 | ForEach-Object { "$_" })
+foreach ($d in 'instance', 'tls', 'config') {
+    foreach ($must in "icacls.exe $dd\$d\* /setowner *$SidAdmins /L /Q", "icacls.exe $dd\$d\* /reset /L /Q") {
+        if (-not ($out | Where-Object { $_.EndsWith("[dry run] $must") })) { throw "Set-ServerAccess dry run lacks: $must`n$($out -join "`n")" }
+    }
+}
+if ($out | Where-Object { $_.Contains("$dd\uploads\* /reset") }) { throw 'Set-ServerAccess resets every media file.' }
 'access dry run: ok'
 # Port check (no admin needed for Get-NetTCPConnection).
 $r = Join-Path $Work 'pre.txt'
@@ -94,11 +105,27 @@ $r = Join-Path $Work 'pre.txt'
 if ($LASTEXITCODE -notin 0, 3) { throw "Preflight exit $LASTEXITCODE" }
 "preflight: exit $LASTEXITCODE ($(Get-Content $r))"
 # Folder check before anything is copied: a folder with files that is not the installed one is refused (exit 5).
-$notEmpty = Join-Path $Work 'not-empty'
-New-Item -ItemType Directory $notEmpty | Out-Null; 'x' | Set-Content (Join-Path $notEmpty 'x.txt')
+# Common Files: not empty, owned by TrustedInstaller under Program Files, so only the not-empty check can refuse it
+# (a temp folder would be refused first for its owner, this user).
+$notEmpty = $env:CommonProgramFiles
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'Preflight.ps1') -Ports '8443,5000' -InstallDir $notEmpty -DataDir (Join-Path $Work 'data') -RegistryKey 'HKCU:\Software\AiSignX-test-none' -ResultFile $r
-if ($LASTEXITCODE -ne 5) { throw "Preflight accepted $notEmpty (exit ${LASTEXITCODE}: $(Get-Content $r))" }
-"preflight folders: refused ($(Get-Content $r))"
+$msg = "$(Get-Content $r)"
+if ($LASTEXITCODE -ne 5 -or $msg -notlike '*is not empty and is not where AiSignX Server is installed*') { throw "Preflight did not refuse $notEmpty as not empty (exit ${LASTEXITCODE}: $msg)" }
+"preflight folders: refused ($msg)"
+# Converting when this PC has no install-server.ps1 install (or one that fails Get-LegacyProblem): refused.
+. (Join-Path $dir 'ServerSetup.Upgrade.ps1')
+if (-not (Find-LegacyInstall)) {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'Preflight.ps1') -Ports '8443,5000' -InstallDir "$env:ProgramFiles\AiSignX-test-none\Server" -DataDir (Join-Path $Work 'data') -RegistryKey 'HKCU:\Software\AiSignX-test-none' -Convert -ResultFile $r
+    $msg = "$(Get-Content $r)"
+    if ($LASTEXITCODE -ne 5 -or $msg -notlike '*nothing to convert*') { throw "Preflight -Convert without an old install: exit ${LASTEXITCODE}: $msg" }
+    "preflight convert: refused ($msg)"
+} else { 'preflight convert: skipped (this PC has an install-server.ps1 install)' }
+# Install-Server.ps1 starts the old server again when step 0 refuses (the mode is decided only after it).
+$isText = [IO.File]::ReadAllText((Join-Path $dir 'Install-Server.ps1'))
+$iRestart = $isText.IndexOf('if ($hasService -or $Convert) { $restartService = $true }')
+$iStep0 = $isText.IndexOf('Get-InstallDirProblem $InstallDir -AfterCopy')
+if ($iRestart -lt 0 -or $iRestart -gt $iStep0 -or -not $isText.Contains('if ($Convert) {') -or -not $isText.Contains('if (-not $legacy) { $legacy = Find-LegacyInstall }')) { throw 'Install-Server.ps1 does not restart the old server when step 0 refuses.' }
+'install step 0 restart: ok'
 
 # The setup program: scripts from {tmp}, everything Install-Server.ps1 loads extracted there, the new default data
 # folder, no setup link in the log.

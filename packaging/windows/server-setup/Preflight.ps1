@@ -8,7 +8,8 @@
     With -DataDir (and -InstallDir) it first checks the folders, before stopping anything (ServerSetup.Folders.ps1):
     the install folder must be new, empty or the one the registry names, with safe folders above it; an existing
     AiSignX service must run from it; the data folder must be new, empty, or marked by setup (convert: the old
-    install's folder), and not shared with the Windows player.
+    install's folder), and not shared with the Windows player. -Convert: the old install must pass
+    Get-LegacyProblem (its run-server.ps1, program folder and data folder are what an administrator made).
     -Stop stops a running AiSignX service first (an upgrade or repair replaces its files); with -Convert it
     instead disables and stops the old install-server.ps1 server (its scheduled tasks, its Python and nginx).
     Ports that this install's own Python listens on count as free; so do -FreePorts (the old server's ports,
@@ -59,6 +60,13 @@ try {
         $servicePath = Get-ServicePathName
         if ($servicePath -and -not (Test-ServiceInFolder $servicePath $InstallDir)) {
             Done 5 "The AiSignX service runs $servicePath, which is not in $InstallDir. Setup upgrades an install only in its own folder."
+        }
+        if ($Convert) {
+            $legacy = Find-LegacyInstall
+            if (-not $legacy) { Done 5 'No install made by install-server.ps1 was found, so there is nothing to convert.' }
+            $problem = Get-LegacyProblem $legacy
+            if ($problem) { Done 5 "Setup does not convert this install: $problem" }
+            if ($DataDir -ine $legacy.DataDir) { Done 5 "The old install keeps its data in $($legacy.DataDir); a conversion keeps that folder." }
         }
         $mode = if ($Convert) { 'convert' } elseif ($regInstall) { 'existing' } else { 'fresh' }
         $problem = Get-DataDirProblem $DataDir $mode (& $value 'DataId') (& $value 'DataDir')

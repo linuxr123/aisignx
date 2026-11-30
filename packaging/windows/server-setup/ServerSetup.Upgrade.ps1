@@ -122,15 +122,25 @@ function Read-LegacyRunner([string]$Runner) {
     return [pscustomobject]$info
 }
 
+function Test-LegacyTaskPrincipal([string]$UserId) {
+    # True when a scheduled task runs as LOCAL SERVICE, as install-server.ps1 registers it. Only an administrator can
+    # register such a task; anybody can register a task of their own named 'AiSignX Server'.
+    if ($UserId -eq 'S-1-5-19') { return $true }
+    try { return (New-Object Security.Principal.NTAccount $UserId).Translate([Security.Principal.SecurityIdentifier]).Value -eq 'S-1-5-19' } catch { return $false }
+}
+
 function Find-LegacyInstall([string[]]$Candidates = @()) {
     # The old install, if this PC has one: run-server.ps1 in Program Files\AiSignX, or wherever the scheduled task
-    # 'AiSignX Server' points. Returns $null when there is none.
+    # 'AiSignX Server' points when that task runs as LOCAL SERVICE. Returns $null when there is none. A conversion
+    # also checks Get-LegacyProblem (ServerSetup.Folders.ps1) before it changes anything.
     $paths = @($Candidates)
     if (-not $paths) {
         $paths = @(Join-Path $env:ProgramFiles 'AiSignX\run-server.ps1')
         try {
             $t = Get-ScheduledTask -TaskName $LegacyTaskName -ErrorAction Stop
-            foreach ($a in @($t.Actions)) { if ([string]$a.Arguments -match '-File\s+"([^"]+\.ps1)"') { $paths += $Matches[1] } }
+            if (Test-LegacyTaskPrincipal ([string]$t.Principal.UserId)) {
+                foreach ($a in @($t.Actions)) { if ([string]$a.Arguments -match '-File\s+"([^"]+\.ps1)"') { $paths += $Matches[1] } }
+            }
         } catch { }
     }
     foreach ($p in $paths | Select-Object -Unique) {
@@ -236,8 +246,12 @@ function Test-RelativeItem([string]$Rel) {
 
 function Protect-SetupBackups([string]$DataDir) {
     # <data>\setup-backups: made if missing, owned by Administrators, no inherited rules, only Administrators and
-    # SYSTEM. Tests (no administrator rights) cannot set the owner and also grant $script:SetupTestSid.
+    # SYSTEM (any other explicit rule is removed). An existing folder is refused when an item in it is owned by
+    # another account or has an explicit rule for one (LOCAL SERVICE could have made it before a conversion).
+    # Tests (no administrator rights) cannot set the owner and also grant $script:SetupTestSid.
+    # Needs ServerSetup.Folders.ps1 (Get-UntrustedItems, Get-ForeignRules).
     $dir = Join-Path $DataDir $SnapshotDirName
+    $trusted = @($SidAdmins, $SidSystem)
     if (Test-Path -LiteralPath $dir) {
         Assert-NotLink $dir
         if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw "$dir is a file, not a folder." }
@@ -246,6 +260,11 @@ function Protect-SetupBackups([string]$DataDir) {
     $grants = @("*${SidAdmins}:(OI)(CI)F", "*${SidSystem}:(OI)(CI)F")
     if ($script:SetupTestSid) { $grants += "*$($script:SetupTestSid):(OI)(CI)F" } else { Set-Permissions $dir /setowner "*$SidAdmins" }
     Set-Permissions $dir /inheritance:r /grant:r @grants
+    Remove-OtherRules $dir ($trusted + (Get-TestSids))
+    $bad = @(Get-UntrustedItems $dir $trusted 5)
+    if ($bad.Count) { throw "Items in $dir are owned by another account: $(Format-UntrustedItems $bad). Check them, delete $dir and run setup again." }
+    $open = @(Get-ForeignRules $dir $trusted)
+    if ($open.Count) { throw "Items in $dir give other accounts rights: $($open -join ', '). Check them, delete $dir and run setup again." }
     return $dir
 }
 

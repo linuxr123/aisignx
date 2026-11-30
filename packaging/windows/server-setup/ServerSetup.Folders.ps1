@@ -114,6 +114,24 @@ function Get-UntrustedItems([string]$Root, [string[]]$Owners, [int]$Max = 10) {
     return $found.ToArray()
 }
 
+function Get-ForeignRules([string]$Root, [string[]]$Trusted, [int]$Max = 5) {
+    # The items inside $Root (not $Root itself; links neither followed nor checked) that have an explicit allow rule
+    # for an account not in $Trusted, at most $Max paths. Inherited rules do not count: they come from $Root.
+    $ok = @($Trusted) + (Get-TestSids)
+    $found = New-Object System.Collections.Generic.List[string]
+    $stack = New-Object System.Collections.Generic.Stack[string]; $stack.Push($Root)
+    while ($stack.Count -and $found.Count -lt $Max) {
+        foreach ($i in @(Get-ChildItem -LiteralPath $stack.Pop() -Force)) {
+            if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $rules = @((Get-Acl -LiteralPath $i.FullName).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+                Where-Object { $_.AccessControlType -eq 'Allow' -and $ok -notcontains $_.IdentityReference.Value })
+            if ($rules.Count -and $found.Count -lt $Max) { $found.Add("$($i.FullName) ($(Get-SidName $rules[0].IdentityReference.Value))") }
+            if ($i.PSIsContainer) { $stack.Push($i.FullName) }
+        }
+    }
+    return $found.ToArray()
+}
+
 function Format-UntrustedItems($Items) {
     return (@($Items) | ForEach-Object { "$($_.Path) (owner $(Get-SidName $_.Owner))" }) -join ', '
 }
@@ -214,16 +232,14 @@ function Lock-DataRoot([string]$DataDir) {
     $svc = Get-ServiceSid $ServiceName
     Set-Permissions $DataDir /setowner "*$SidAdmins"
     Set-Permissions $DataDir /inheritance:r /grant:r "*${SidAdmins}:(OI)(CI)F" "*${SidSystem}:(OI)(CI)F" "*${svc}:(OI)(CI)RX"
-    if ($script:SetupDryRun) { return }
-    $keep = @($SidAdmins, $SidSystem, $svc)
-    $others = @((Get-Acl -LiteralPath $DataDir).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
-        ForEach-Object { $_.IdentityReference.Value } | Where-Object { $keep -notcontains $_ } | Sort-Object -Unique)
-    foreach ($s in $others) { Set-Permissions $DataDir /remove "*$s" }
+    Remove-OtherRules $DataDir @($SidAdmins, $SidSystem, $svc)
 }
 
-function Set-TreeOwner([string]$Root) {
+function Set-TreeOwner([string]$Root, [switch]$Reset) {
     # Owner Administrators for $Root and every item in it: one icacls per folder ("<folder>\*" /setowner /L acts on
     # each item itself, a link included, never on a link's target; never /T). Links are not walked into.
+    # -Reset: also "<folder>\*" /reset for every folder, so each item inside $Root ($Root itself keeps its rules) has
+    # only the rules it inherits; explicit rules an earlier owner added (LOCAL SERVICE on a converted install) go.
     if (-not (Test-Path -LiteralPath $Root)) { return }
     Assert-NotLink $Root
     Set-Permissions $Root /setowner "*$SidAdmins"
@@ -234,8 +250,44 @@ function Set-TreeOwner([string]$Root) {
         $kids = @(Get-ChildItem -LiteralPath $d -Force)
         if (-not $kids.Count) { continue }
         Set-Permissions (Join-Path $d '*') /setowner "*$SidAdmins"
+        if ($Reset) { Set-Permissions (Join-Path $d '*') /reset }
         foreach ($k in $kids) { if ($k.PSIsContainer -and -not ($k.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $stack.Push($k.FullName) } }
     }
+}
+
+function Test-LegacyAccess([string]$DataDir) {
+    # True when the data folder has the explicit LOCAL SERVICE rules install-server.ps1's Protect-DataDir set.
+    if (-not (Test-Path -LiteralPath $DataDir -PathType Container)) { return $false }
+    return [bool](@((Get-Acl -LiteralPath $DataDir).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]) |
+        Where-Object { $_.AccessControlType -eq 'Allow' -and $_.IdentityReference.Value -eq $SidLocalService }).Count)
+}
+
+function Get-LegacyProblem($Legacy) {
+    # Why the install-server.ps1 install Find-LegacyInstall found must not be converted, or ''. A conversion takes
+    # over its data folder and moves its program files, so both must be what an administrator made:
+    #  - run-server.ps1 is a plain file owned by Administrators or SYSTEM that nobody else may change, and its folder
+    #    and the folders above it pass Get-AncestorProblem -Strict; app\ and venv\ are inside that folder;
+    #  - the data folder is a real folder with the rules install-server.ps1 set (explicit LOCAL SERVICE rules), an
+    #    aisignx.env owned by Administrators or SYSTEM and an instance\ folder.
+    $trusted = @($SidAdmins, $SidSystem) + (Get-TestSids)
+    $runner = [string]$Legacy.Runner
+    if ((Test-Link $runner) -or -not (Test-Path -LiteralPath $runner -PathType Leaf)) { return "$runner is not a plain file." }
+    if (-not (Test-TrustedOwner $runner)) { return "$runner is not owned by Administrators or SYSTEM, so install-server.ps1 did not write it." }
+    $why = Get-AceProblem $runner $MaskWrite 'Self' ($trusted + $SidTrustedInstaller)
+    if ($why) { return "$why." }
+    $why = Get-AncestorProblem $runner -Strict
+    if ($why) { return "The old program folder is not safe: $why" }
+    foreach ($p in $Legacy.App, $Legacy.Venv) {
+        if (-not (Test-Inside $p $Legacy.InstallDir) -or [string]$p -ieq [string]$Legacy.InstallDir) { return "$runner runs $p, which is not in $($Legacy.InstallDir)." }
+    }
+    $data = [string]$Legacy.DataDir
+    if ((Test-Link $data) -or -not (Test-Path -LiteralPath $data -PathType Container)) { return "The old data folder $data is missing or a link." }
+    if (-not (Test-LegacyAccess $data)) { return "$data does not have the rules install-server.ps1 set (LOCAL SERVICE), so it may not be its data folder." }
+    $envFile = [string]$Legacy.EnvFile
+    if ((Test-Link $envFile) -or -not (Test-Path -LiteralPath $envFile -PathType Leaf) -or -not (Test-TrustedOwner $envFile)) { return "$envFile is missing, a link, or not owned by Administrators or SYSTEM." }
+    $inst = Join-Path $data 'instance'
+    if ((Test-Link $inst) -or -not (Test-Path -LiteralPath $inst -PathType Container)) { return "$inst is missing or a link." }
+    return ''
 }
 
 function Assert-DataOwners([string]$DataDir, [switch]$AllowLocalService) {
