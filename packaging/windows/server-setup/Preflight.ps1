@@ -1,10 +1,14 @@
 <#
 .SYNOPSIS
     Checks for the setup program before it copies anything (run as administrator from {tmp}).
-    Exit 0: fine. Exit 3: a port is in use by another program. Exit 4: the service would not stop. Exit 1: other.
-    The reason goes to -ResultFile as one line.
+    Exit 0: fine. Exit 3: a port is in use by another program. Exit 4: the service would not stop. Exit 5: the
+    install or data folder is refused. Exit 1: other. The reason goes to -ResultFile as one line.
 
 .DESCRIPTION
+    With -DataDir (and -InstallDir) it first checks the folders, before stopping anything (ServerSetup.Folders.ps1):
+    the install folder must be new, empty or the one the registry names, with safe folders above it; an existing
+    AiSignX service must run from it; the data folder must be new, empty, or marked by setup (convert: the old
+    install's folder), and not shared with the Windows player.
     -Stop stops a running AiSignX service first (an upgrade or repair replaces its files); with -Convert it
     instead disables and stops the old install-server.ps1 server (its scheduled tasks, its Python and nginx).
     Ports that this install's own Python listens on count as free; so do -FreePorts (the old server's ports,
@@ -16,6 +20,8 @@
 param(
     [string]$Ports = '',                               # "8443,5000" (powershell -File passes one string)
     [string]$InstallDir = '',
+    [string]$DataDir = '',
+    [string]$RegistryKey = 'HKLM:\SOFTWARE\AiSignX\Server',     # for tests
     [switch]$Stop,
     [switch]$Convert,
     [string]$FreePorts = '',
@@ -25,6 +31,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ServerSetup.Common.ps1')
 . (Join-Path $PSScriptRoot 'ServerSetup.Upgrade.ps1')
+. (Join-Path $PSScriptRoot 'ServerSetup.Folders.ps1')
 function Done([int]$Code, [string]$Text) { [IO.File]::WriteAllText($ResultFile, $Text, (New-Object Text.ASCIIEncoding)); exit $Code }
 function Get-PortList([string]$Text) { @($Text -split '[,\s]+' | Where-Object { $_ } | ForEach-Object { [int]$_ }) }
 try {
@@ -37,6 +44,25 @@ try {
             Done 0 'started the AiSignX service again'
         }
         Done 0 'nothing to restart'
+    }
+    if ($DataDir) {
+        if (-not $InstallDir) { Done 1 '-DataDir needs -InstallDir.' }
+        $reg = Get-ItemProperty -LiteralPath $RegistryKey -ErrorAction SilentlyContinue
+        $value = { param($n) if ($reg -and $reg.PSObject.Properties[$n]) { [string]$reg.$n } else { '' } }
+        $regInstall = & $value 'InstallDir'
+        if ($regInstall -and -not (Test-Path -LiteralPath $regInstall -PathType Container)) { $regInstall = '' }
+        if ($regInstall -and -not $Convert -and $InstallDir -ine $regInstall.TrimEnd('\')) {
+            Done 5 "AiSignX Server is installed in $regInstall. Setup upgrades it there; it cannot move it to $InstallDir."
+        }
+        $problem = Get-InstallDirProblem $InstallDir $regInstall
+        if ($problem) { Done 5 $problem }
+        $servicePath = Get-ServicePathName
+        if ($servicePath -and -not (Test-ServiceInFolder $servicePath $InstallDir)) {
+            Done 5 "The AiSignX service runs $servicePath, which is not in $InstallDir. Setup upgrades an install only in its own folder."
+        }
+        $mode = if ($Convert) { 'convert' } elseif ($regInstall) { 'existing' } else { 'fresh' }
+        $problem = Get-DataDirProblem $DataDir $mode (& $value 'DataId') (& $value 'DataDir')
+        if ($problem) { Done 5 $problem }
     }
     if ($Stop) {
         if ($Convert) {

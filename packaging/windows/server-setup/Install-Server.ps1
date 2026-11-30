@@ -4,18 +4,26 @@
     administrator.
 
 .DESCRIPTION
-    The setup program has put the bundle in <install>\versions\<version>, this script folder in <install>\scripts
-    and the signed WinSW wrapper as <install>\service\AiSignX.exe. The mode follows from what is there:
+    The setup program has put the bundle in <install>\versions\<version>, the setup scripts in <install>\scripts
+    (for the uninstaller) and the signed WinSW wrapper as <install>\service\AiSignX.exe, and runs this script from
+    its own temp folder. The mode follows from what is there:
       fresh    no current junction (or no service): a new install;
       upgrade  current points at an older version and the service exists;
       repair   current points at this same version;
       convert  -Convert: an install made by scripts\install-server.ps1 (scheduled task, venv) becomes this one.
     In this order:
-      1. checks the data folder (not a link, owned by Administrators or SYSTEM) and makes its folders; refuses a
-         downgrade, and (upgrade, convert) a database server that is not SQLite unless -DbBackupDone;
+      0. checks the install folder (the folders above it give no one else write rights, everything in it is owned
+         by Administrators, SYSTEM or TrustedInstaller) and that an existing AiSignX service runs from it;
+      1. checks the data folder (ServerSetup.Folders.ps1: new, empty, or marked by setup; not a link; owned by
+         Administrators or SYSTEM; no rights for Users or Everyone; no player files), makes it if needed and locks
+         it before anything is made in it, refuses any item in it owned by another account (convert: takes over
+         LOCAL SERVICE's), makes its folders and writes the marker config\.aisignx-data (its GUID also goes to
+         HKLM\SOFTWARE\AiSignX\Server DataId); refuses a downgrade, and (upgrade, convert) a database server that
+         is not SQLite unless -DbBackupDone;
       2. upgrade, repair, convert: stops the old server and copies instance\ (database, secret key) and the settings
-         file (convert: also tls\) into <data>\backups\pre-upgrade-<from>-<to>-<time> or pre-convert-<to>-<time>;
-         a failed copy stops here, with nothing changed;
+         file (convert: also tls\) into <data>\setup-backups\pre-upgrade-<from>-<to>-<time> or
+         pre-convert-<to>-<time> (Administrators and SYSTEM only, with the SHA-256 of each file); a failed copy
+         stops here, with nothing changed;
       3. writes config\aisignx.env (convert: made from the old aisignx.env) and aisignx-env-file.txt;
       4. ffmpeg: unpacks the downloaded zip (-FfmpegZip), or keeps the previous version's copy when it is the same
          pinned build; a failure is a warning;
@@ -27,7 +35,8 @@
       9. upgrade: deletes all but the last two versions; convert: removes the old scheduled tasks and firewall rules
          and moves the old program files to <install>\legacy. The newest three data copies are kept.
     If anything after step 2 fails during an upgrade, repair or conversion, it rolls back: stops the new service,
-    puts the data copy back (the new version may have migrated the database), switches the junction back (convert:
+    puts the data copy back once its SHA-256 sums still match (the new version may have migrated the database),
+    switches the junction back (convert:
     removes the new service and enables and starts the old scheduled tasks again) and starts the old server.
     No Python runs here. The result (key=value lines: status, mode, previous, link, warning, error) goes to
     -ResultFile, and a transcript to <data>\logs\setup\. status is ok, nohealth (fresh install only), error,
@@ -50,6 +59,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ServerSetup.Common.ps1')
 . (Join-Path $PSScriptRoot 'ServerSetup.Upgrade.ps1')
+. (Join-Path $PSScriptRoot 'ServerSetup.Folders.ps1')
 
 $result = New-Object System.Collections.Generic.List[string]
 function Save-Result { [IO.File]::WriteAllLines($ResultFile, $result.ToArray(), (New-Object Text.ASCIIEncoding)) }
@@ -63,6 +73,7 @@ function Write-ServiceXml([string]$VersionDir) {
 $transcript = $false
 $mode = 'fresh'; $prevTarget = ''; $prevVersion = ''; $legacy = $null; $snapshot = ''; $hasService = $false
 $stoppedOld = $false; $wroteSettings = $false; $switched = $false; $serviceCreated = $false; $startedNew = $false
+$lockedData = $false; $restartService = $false
 
 function Invoke-Rollback {
     # Undo steps 3 to 8 (see the description). Returns '' when the old server answers again, else what went wrong.
@@ -122,8 +133,17 @@ try {
         if (-not (Test-Path -LiteralPath $must)) { throw "$must is missing: the setup program did not copy the files." }
     }
 
-    # What is there already.
+    # 0. The install folder, before anything in it runs as administrator (the WinSW wrapper, step 6).
     $hasService = [bool](Get-Service -Name $ServiceName -ErrorAction SilentlyContinue)
+    $servicePath = if ($hasService) { Get-ServicePathName } else { '' }
+    if ($servicePath -and -not (Test-ServiceInFolder $servicePath $InstallDir)) {
+        $restartService = $true
+        throw "The AiSignX service runs $servicePath, which is not in $InstallDir. Setup upgrades an install only in its own folder: run setup again without /DIR=, or uninstall that server first."
+    }
+    $problem = Get-InstallDirProblem $InstallDir -AfterCopy
+    if ($problem) { throw $problem }
+
+    # What is there already.
     $prevTarget = Get-JunctionTarget $current
     if ($prevTarget) {
         if (-not (Test-Inside $prevTarget $versionsDir)) { throw "$current points at $prevTarget, outside $versionsDir. Remove the junction and run setup again." }
@@ -146,17 +166,29 @@ try {
     }
     $result.Add("mode=$mode"); $result.Add("previous=$prevVersion")
 
-    # 1. Data folder.
-    if (Test-Path -LiteralPath $DataDir) {
-        Assert-NotLink $DataDir
-        if (-not (Test-TrustedOwner $DataDir)) {
-            throw "$DataDir exists and is not owned by Administrators or SYSTEM, so it may not be what setup made. Check it, then take it over (icacls `"$DataDir`" /setowner *$SidAdmins) and run setup again."
-        }
+    # 1. Data folder: checked, then locked before anything is made in it, then its owners checked.
+    $reg = Get-ItemProperty -LiteralPath $SetupRegistryKey -ErrorAction SilentlyContinue
+    $regId = if ($reg -and $reg.PSObject.Properties['DataId']) { [string]$reg.DataId } else { '' }
+    $dataMode = if ($mode -eq 'convert') { 'convert' } elseif ($mode -eq 'fresh') { 'fresh' } else { 'existing' }
+    $problem = Get-DataDirProblem $DataDir $dataMode $regId $DataDir
+    if ($problem) { throw $problem }
+    if (-not (Test-Path -LiteralPath $DataDir)) { New-Item -ItemType Directory -Path $DataDir | Out-Null }
+    Lock-DataRoot $DataDir
+    $lockedData = $true
+    if ($mode -eq 'convert') {
+        # install-server.ps1's server ran as LOCAL SERVICE, which owns what it made: Administrators take it over.
+        Assert-DataOwners $DataDir -AllowLocalService
+        Set-TreeOwner $DataDir
     }
-    foreach ($d in @('') + @('config') + $WritableDataDirs) {
-        $full = if ($d) { Join-Path $DataDir $d } else { $DataDir }
+    Assert-DataOwners $DataDir
+    foreach ($d in @('config') + $WritableDataDirs) {
+        $full = Join-Path $DataDir $d
         if (Test-Path -LiteralPath $full) { Assert-NotLink $full } else { New-Item -ItemType Directory -Path $full | Out-Null }
     }
+    $dataId = Read-DataMarker $DataDir
+    if (-not $dataId) { $dataId = [guid]::NewGuid().ToString(); Write-DataMarker $DataDir $dataId }
+    if (-not (Test-Path -LiteralPath $SetupRegistryKey)) { New-Item -Path $SetupRegistryKey -Force | Out-Null }
+    New-ItemProperty -Path $SetupRegistryKey -Name 'DataId' -Value $dataId -PropertyType String -Force | Out-Null
     $setupLogs = Join-Path $DataDir 'logs\setup'
     foreach ($d in $setupLogs, (Join-Path $DataDir 'logs\service')) {
         if (Test-Path -LiteralPath $d) { Assert-NotLink $d } else { New-Item -ItemType Directory -Path $d | Out-Null }
@@ -256,7 +288,7 @@ try {
     Invoke-Checked 'sc.exe' @('failureflag', $ServiceName, '1') 'sc failureflag'
     $info = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'"
     if ($info.StartName -ne "NT SERVICE\$ServiceName") { throw "The service runs as '$($info.StartName)', not NT SERVICE\$ServiceName." }
-    if ($info.PathName -notlike "*$wrapper*") { throw "The service starts '$($info.PathName)', not $wrapper." }
+    if ($info.PathName -notlike "*$wrapper*" -or -not (Test-ServiceInFolder $info.PathName $InstallDir)) { throw "The service starts '$($info.PathName)', not $wrapper." }
     Write-Step "Service $ServiceName installed (NT SERVICE\$ServiceName)"
 
     # 7. Permissions and firewall.
@@ -317,9 +349,13 @@ try {
         $result.Add('status=error')
         # Refused before anything changed (a downgrade, an external database...): the setup program's preflight
         # stopped the old server, so start it again.
-        if ($mode -ne 'fresh' -and -not $switched) {
+        if (($mode -ne 'fresh' -or $restartService) -and -not $switched) {
             try {
-                if ($mode -eq 'convert') { if ($legacy) { Start-LegacyServer $legacy } }
+                if ($mode -eq 'convert') {
+                    # Step 1 may have locked the data folder: give the old server (LOCAL SERVICE) its access back.
+                    if ($lockedData) { Restore-LegacyAccess $DataDir }
+                    if ($legacy) { Start-LegacyServer $legacy }
+                }
                 elseif ($hasService) { Start-Service -Name $ServiceName -ErrorAction Stop }
             } catch { $msg = "$msg (Starting the old server again failed too: $($_.Exception.Message))" }
         }

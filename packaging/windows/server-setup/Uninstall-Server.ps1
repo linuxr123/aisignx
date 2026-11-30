@@ -8,17 +8,21 @@
     <install>\current, the whole versions\ folder (with ffmpeg and aisignx-env-file.txt, which setup added), the
     old install-server.ps1 program files a conversion moved to <install>\legacy, and
     the files beside the wrapper (service\AiSignX.xml and WinSW's own files). The uninstaller then deletes the
-    rest of the program files it installed (scripts\, the wrapper). The data folder is kept unless -PurgeData is given (the uninstaller asks; silent: /PURGE).
+    rest of the program files it installed (scripts\, the wrapper). The data folder is kept unless -PurgeData is
+    given (the uninstaller asks; silent: /PURGE), and even then only when its marker config\.aisignx-data holds
+    -DataId (the GUID setup stored in HKLM\SOFTWARE\AiSignX\Server); otherwise it is kept and the exit code is 3.
     Nothing outside <install> and the data folder is touched (the parent AiSignX folder may hold the Windows agent).
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$InstallDir,
     [string]$DataDir = '',
+    [string]$DataId = '',
     [switch]$PurgeData
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ServerSetup.Common.ps1')
+. (Join-Path $PSScriptRoot 'ServerSetup.Folders.ps1')
 Assert-SafePath $InstallDir 'The program folder'
 
 $svc = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
@@ -50,9 +54,13 @@ Write-Step 'Removed the service, the firewall rules and the files setup added.'
 if ($PurgeData -and $DataDir) {
     Assert-SafePath $DataDir 'The data folder'
     if (Test-Path -LiteralPath $DataDir) {
-        if (Test-Link $DataDir) { throw "$DataDir is a link; not deleting it." }
-        # Only a folder setup made: it has config\aisignx.env.
-        if (-not (Test-Path -LiteralPath (Join-Path $DataDir 'config\aisignx.env'))) { throw "$DataDir has no config\aisignx.env, so it may not be an AiSignX data folder; not deleting it." }
+        if (Test-Link $DataDir) { Write-Warning "$DataDir is a link; not deleting it."; exit 3 }
+        # Only the folder this install made: its marker holds the GUID in the registry.
+        $marker = Read-DataMarker $DataDir
+        if (-not $DataId -or -not $marker -or $marker -ne $DataId.Trim().ToLowerInvariant()) {
+            Write-Warning "$DataDir has no $DataMarkerFile matching this install, so it may not be its data folder; not deleting it."
+            exit 3
+        }
         Remove-Tree $DataDir
         Write-Step "Deleted the data folder $DataDir."
     }

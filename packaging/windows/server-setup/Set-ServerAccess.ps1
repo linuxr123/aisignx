@@ -7,14 +7,19 @@
     Windows agent): Administrators and SYSTEM full control; NT SERVICE\AiSignX and Users read and execute.
     Nothing there is writable by the service.
 
-    Data folder (e.g. C:\ProgramData\AiSignX), owned by Administrators, no access for Users:
+    Data folder (e.g. C:\ProgramData\AiSignXServer), owned by Administrators, no access for Users:
       the folder itself and config\ (aisignx.env): Administrators and SYSTEM full control, the service read only.
       instance, uploads, downloads, backups, logs, plugin-cache, tls: the service may create, change and delete
       files and folders inside them, but not rename or delete the folders themselves (it cannot swap one for a link).
       tls\ca.key and tls\server.key (made by the service on its first start) inherit that: readable only by the
-      service, Administrators and SYSTEM.
+      service, Administrators and SYSTEM. An OWNER RIGHTS rule there takes away the owner's implicit right to
+      change permissions, so files the service makes (and owns) stay under these rules.
+      Everything in instance\, tls\ and config\ is owned by Administrators (per item, links not followed), so a
+      converted install's files no longer belong to LOCAL SERVICE.
+      setup-backups\ (setup's own data copies) keeps its own rules: Administrators and SYSTEM only.
 
-    Each folder's rules are rebuilt from scratch (/reset, then /inheritance:r with only the rules above), so
+    The data folder itself is locked first (Lock-DataRoot: never reset, so it never inherits ProgramData's rules
+    for a moment); every other folder's rules are rebuilt from scratch (/reset, then only the rules above), so
     rules from an older install do not stay. Folders and files that are links, or a data folder that Administrators
     or SYSTEM do not own, are refused. icacls runs with /L and never with /T (see ServerSetup.Common.ps1).
     The service's SID is computed from its name, so this works before the service exists.
@@ -30,6 +35,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'ServerSetup.Common.ps1')
+. (Join-Path $PSScriptRoot 'ServerSetup.Folders.ps1')
 $script:SetupDryRun = [bool]$DryRun
 
 Assert-SafePath $InstallDir 'The program folder'
@@ -55,9 +61,7 @@ foreach ($p in @($DataDir) + @('config') + $WritableDataDirs) {
 if (-not $DryRun -and -not (Test-TrustedOwner $DataDir)) {
     throw "$DataDir is not owned by Administrators or SYSTEM, so it may not be what setup made. Check it, then take it over (icacls `"$DataDir`" /setowner *$SidAdmins) and run setup again."
 }
-Set-Permissions $DataDir /setowner "*$SidAdmins"
-Set-Permissions $DataDir /reset
-Set-Permissions $DataDir /inheritance:r /grant:r "*${SidAdmins}:(OI)(CI)F" "*${SidSystem}:(OI)(CI)F" "*${svc}:(OI)(CI)RX"
+Lock-DataRoot $DataDir
 
 $config = Join-Path $DataDir 'config'
 Set-Permissions $config /setowner "*$SidAdmins"
@@ -65,17 +69,20 @@ Set-Permissions $config /reset      # inherits: Administrators, SYSTEM full; the
 $envFile = Join-Path $config 'aisignx.env'
 if (Test-Path -LiteralPath $envFile) {
     Assert-NotLink $envFile
-    Set-Permissions $envFile /setowner "*$SidAdmins"
     Set-Permissions $envFile /reset
 }
+Set-TreeOwner $config
 
 foreach ($d in $WritableDataDirs) {
     $full = Join-Path $DataDir $d
     Set-Permissions $full /setowner "*$SidAdmins"
     Set-Permissions $full /reset
     # (RX,W) on the folder itself: list, add files and folders, but not delete or rename it. M on everything inside.
-    Set-Permissions $full /grant "*${svc}:(RX,W)" "*${svc}:(OI)(CI)(IO)M"
+    # OWNER RIGHTS: an item's owner (the service, for what it makes) gets only RX from owning it, not WRITE_DAC.
+    Set-Permissions $full /grant "*${svc}:(RX,W)" "*${svc}:(OI)(CI)(IO)M" "*${SidOwnerRights}:(OI)(CI)(IO)RX"
 }
+# The database, secret keys and certificate keys: owned by Administrators, not by whoever made them.
+foreach ($d in 'instance', 'tls') { Set-TreeOwner (Join-Path $DataDir $d) }
 
 # Key files from an earlier install: back to the inherited rules of tls\ (no explicit rules).
 foreach ($k in 'ca.key', 'server.key') {

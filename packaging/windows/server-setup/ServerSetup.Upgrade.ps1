@@ -16,7 +16,10 @@ $LegacyDirKeys = [ordered]@{
     AISIGNX_LOG_DIR = 'logs'; AISIGNX_TLS_DIR = 'tls'; AISIGNX_PLUGIN_CACHE_DIR = 'plugin-cache'
 }
 $KeepVersions = 2        # the version just installed and the one before it
-$KeepSnapshots = 3       # pre-upgrade / pre-convert copies in <data>\backups
+$KeepSnapshots = 3       # pre-upgrade / pre-convert copies in <data>\setup-backups
+# Setup's own data copies: only Administrators and SYSTEM (the service may change <data>\backups, so not there).
+$SnapshotDirName = 'setup-backups'
+$SnapshotHashFile = 'hashes.txt'
 
 # ---------- versions ----------
 
@@ -231,13 +234,58 @@ function Test-RelativeItem([string]$Rel) {
     return -not ($Rel -split '\\' | Where-Object { $_ -match '^\.+$' })
 }
 
+function Protect-SetupBackups([string]$DataDir) {
+    # <data>\setup-backups: made if missing, owned by Administrators, no inherited rules, only Administrators and
+    # SYSTEM. Tests (no administrator rights) cannot set the owner and also grant $script:SetupTestSid.
+    $dir = Join-Path $DataDir $SnapshotDirName
+    if (Test-Path -LiteralPath $dir) {
+        Assert-NotLink $dir
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { throw "$dir is a file, not a folder." }
+        if (-not (Test-TrustedOwner $dir)) { throw "$dir is not owned by Administrators or SYSTEM. Check it, then delete it and run setup again." }
+    } else { New-Item -ItemType Directory -Path $dir | Out-Null }
+    $grants = @("*${SidAdmins}:(OI)(CI)F", "*${SidSystem}:(OI)(CI)F")
+    if ($script:SetupTestSid) { $grants += "*$($script:SetupTestSid):(OI)(CI)F" } else { Set-Permissions $dir /setowner "*$SidAdmins" }
+    Set-Permissions $dir /inheritance:r /grant:r @grants
+    return $dir
+}
+
+function Get-SnapshotHashes([string]$Dir) {
+    # "<sha256> <relative path>" for every file in a data copy except snapshot.txt and hashes.txt, sorted. A link
+    # in the copy (robocopy /XJ never makes one) shows up as "link <path>", so it never matches.
+    $lines = New-Object System.Collections.Generic.List[string]
+    $stack = New-Object System.Collections.Generic.Stack[string]; $stack.Push($Dir)
+    while ($stack.Count) {
+        foreach ($i in @(Get-ChildItem -LiteralPath $stack.Pop() -Force)) {
+            $rel = $i.FullName.Substring($Dir.TrimEnd('\').Length + 1)
+            if ($rel -in 'snapshot.txt', $SnapshotHashFile) { continue }
+            if ($i.Attributes -band [IO.FileAttributes]::ReparsePoint) { $lines.Add("link $rel"); continue }
+            if ($i.PSIsContainer) { $stack.Push($i.FullName); continue }
+            $lines.Add(((Get-FileHash -LiteralPath $i.FullName -Algorithm SHA256).Hash.ToLowerInvariant()) + ' ' + $rel)
+        }
+    }
+    return @($lines | Sort-Object)
+}
+
+function Assert-SnapshotIntact([string]$Snapshot) {
+    # The files of a data copy are still the ones setup copied (SHA-256 in hashes.txt, written at copy time).
+    $list = Join-Path $Snapshot $SnapshotHashFile
+    if (-not (Test-Path -LiteralPath $list -PathType Leaf)) { throw "$Snapshot has no $SnapshotHashFile, so setup cannot check it; not putting it back." }
+    $want = @([IO.File]::ReadAllLines($list) | Where-Object { $_ })
+    $have = @(Get-SnapshotHashes $Snapshot)
+    $diff = @(@($want | Where-Object { $have -cnotcontains $_ }) + @($have | Where-Object { $want -cnotcontains $_ }) |
+        ForEach-Object { ($_ -split ' ', 2)[-1] } | Sort-Object -Unique)
+    if ($diff.Count) { throw "The data copy $Snapshot changed after setup made it ($($diff -join ', ')); not putting it back." }
+}
+
 function New-DataSnapshot([string]$DataDir, [string]$Label, [string[]]$Items) {
     # Copies the given items of the data folder (folders or files, relative paths) into
-    # <data>\backups\<label>-<time>\ and writes snapshot.txt listing what was copied. The service must be stopped.
-    # A failed copy throws: the upgrade must not go on without it.
+    # <data>\setup-backups\<label>-<time>\ (Administrators and SYSTEM only), writes hashes.txt (SHA-256 of each
+    # copied file) and snapshot.txt listing what was copied. The service must be stopped. A failed copy throws: the
+    # upgrade must not go on without it.
     if ($Label -notmatch '^[0-9A-Za-z.+_-]+$') { throw "Bad snapshot label $Label" }
     foreach ($rel in $Items) { if (-not (Test-RelativeItem $rel)) { throw "Bad snapshot item $rel" } }
-    $dir = Join-Path $DataDir ('backups\{0}-{1:yyyyMMdd-HHmmss}' -f $Label, (Get-Date))
+    $base = Protect-SetupBackups $DataDir
+    $dir = Join-Path $base ('{0}-{1:yyyyMMdd-HHmmss}' -f $Label, (Get-Date))
     if (Test-Path -LiteralPath $dir) { throw "$dir exists already." }
     New-Item -ItemType Directory -Path $dir | Out-Null
     $manifest = New-Object System.Collections.Generic.List[string]
@@ -254,6 +302,7 @@ function New-DataSnapshot([string]$DataDir, [string]$Label, [string[]]$Items) {
                 Copy-Item -LiteralPath $src -Destination $dst; $manifest.Add("file $rel")
             }
         }
+        [IO.File]::WriteAllLines((Join-Path $dir $SnapshotHashFile), [string[]]@(Get-SnapshotHashes $dir), (New-Object Text.UTF8Encoding $false))
         [IO.File]::WriteAllLines((Join-Path $dir 'snapshot.txt'), $manifest.ToArray(), (New-Object Text.ASCIIEncoding))
     } catch {
         # No half copy left behind (it has no snapshot.txt, so nothing would ever restore or prune it).
@@ -265,9 +314,12 @@ function New-DataSnapshot([string]$DataDir, [string]$Label, [string[]]$Items) {
 
 function Restore-DataSnapshot([string]$Snapshot, [string]$DataDir) {
     # Puts back what New-DataSnapshot copied: each folder's contents are replaced (the folder itself and its
-    # permissions stay), each file is overwritten. The service must be stopped.
+    # permissions stay), each file is overwritten. The service must be stopped. Nothing is put back unless every
+    # file still has the SHA-256 recorded when it was copied.
+    Assert-NotLink $Snapshot
     $manifest = Join-Path $Snapshot 'snapshot.txt'
     if (-not (Test-Path -LiteralPath $manifest)) { throw "$Snapshot has no snapshot.txt." }
+    Assert-SnapshotIntact $Snapshot
     foreach ($line in [IO.File]::ReadAllLines($manifest)) {
         if ($line -notmatch '^(dir|file) (.+)$' -or -not (Test-RelativeItem $Matches[2])) { throw "Bad line in snapshot.txt: $line" }
         $kind = $Matches[1]; $rel = $Matches[2]
@@ -281,7 +333,7 @@ function Restore-DataSnapshot([string]$Snapshot, [string]$DataDir) {
 }
 
 function Remove-OldSnapshots([string]$DataDir, [int]$Keep = $KeepSnapshots) {
-    $all = @(Get-ChildItem -LiteralPath (Join-Path $DataDir 'backups') -Directory -Force -ErrorAction SilentlyContinue |
+    $all = @(Get-ChildItem -LiteralPath (Join-Path $DataDir $SnapshotDirName) -Directory -Force -ErrorAction SilentlyContinue |
         Where-Object { $_.Name -match '^pre-(upgrade|convert)-.*-\d{8}-\d{6}$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (Test-Path -LiteralPath (Join-Path $_.FullName 'snapshot.txt')) } |
         Sort-Object { $_.Name.Substring($_.Name.Length - 15) } -Descending)   # newest first, by the time in the name
     $gone = @()

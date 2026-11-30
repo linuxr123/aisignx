@@ -1,7 +1,8 @@
 # Shared helpers for the AiSignX server setup scripts (dot-sourced; Windows PowerShell 5.1).
-# The setup program runs these scripts as administrator from <install>\scripts, which only Administrators and SYSTEM
-# may change. Nothing here runs Python: the service migrates the database and makes its certificate itself, under
-# its own account (docs/server-installer-design.md).
+# The setup program runs these scripts as administrator from its own temp folder ({tmp}, which only that
+# administrator, Administrators and SYSTEM may change); the uninstaller runs Uninstall-Server.ps1 from
+# <install>\scripts, which setup has locked by then. Nothing here runs Python: the service migrates the database and
+# makes its certificate itself, under its own account (docs/server-installer-design.md).
 Set-StrictMode -Version Latest
 
 $ServiceName = 'AiSignX'
@@ -9,10 +10,18 @@ $FirewallGroup = 'AiSignX Server'
 $SidAdmins = 'S-1-5-32-544'
 $SidSystem = 'S-1-5-18'
 $SidUsers = 'S-1-5-32-545'
+# Where the setup program keeps what later setups need (InstallDir, DataDir, DataId, ...).
+$SetupRegistryKey = 'HKLM:\SOFTWARE\AiSignX\Server'
+# The default data folder. Not ProgramData\AiSignX: the Windows player's set-up script uses that one and lets Users
+# change it.
+$DefaultDataDir = Join-Path $env:ProgramData 'AiSignXServer'
 # The folders in the data folder that the service may change. config\ (aisignx.env) stays read-only to it.
 $WritableDataDirs = @('instance', 'uploads', 'downloads', 'backups', 'logs', 'plugin-cache', 'tls')
 $script:SetupDryRun = $false
 $script:SetupDryRunLog = New-Object System.Collections.Generic.List[string]
+# Tests only (tools\windows-build): a SID that counts as a trusted owner, because temp folders belong to the user
+# running the tests. The setup scripts never set it.
+$script:SetupTestSid = ''
 
 function Write-Step([string]$Text) { Write-Host "==> $Text" }
 
@@ -20,7 +29,7 @@ function Assert-SafePath([string]$Path, [string]$What) {
     # A local, absolute folder path without characters that would need quoting in cmd, icacls, WinSW (%VAR%
     # expansion) or a .env file. Not a drive root.
     if (-not $Path) { throw "$What is empty." }
-    if ($Path -notmatch '^[A-Za-z]:\\[^\\]') { throw "$What must be a full local path such as C:\ProgramData\AiSignX, not '$Path'." }
+    if ($Path -notmatch '^[A-Za-z]:\\[^\\]') { throw "$What must be a full local path such as C:\ProgramData\AiSignXServer, not '$Path'." }
     if ($Path -match '["%&|<>^''#!;=`$*?]' -or $Path.Contains('..') -or $Path.EndsWith('\') -or $Path.Contains('\\')) {
         throw "$What '$Path' contains a character setup does not accept (one of "" % & | < > ^ ' # ! ; = ` `$ * ?, or ..)."
     }
@@ -62,9 +71,26 @@ function Test-Link([string]$Path) {
     (Test-Path -LiteralPath $Path) -and [bool]((Get-Item -LiteralPath $Path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)
 }
 
+function Get-TestSids { if ($script:SetupTestSid) { return @($script:SetupTestSid) } return @() }
+
 function Test-TrustedOwner([string]$Path) {
     $owner = (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
-    return @($SidAdmins, $SidSystem) -contains $owner
+    return (@($SidAdmins, $SidSystem) + (Get-TestSids)) -contains $owner
+}
+
+function Test-ServiceInFolder([string]$PathName, [string]$Folder) {
+    # True when a service's PathName ("C:\...\AiSignX.exe" args, or unquoted) starts a program inside $Folder.
+    $p = ([string]$PathName).Trim()
+    if (-not $p) { return $false }
+    if ($p -match '^"([^"]+)"') { return Test-Inside $Matches[1] $Folder }
+    return $p.StartsWith($Folder.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-ServicePathName {
+    # The AiSignX service's command line, or '' when there is no such service.
+    $i = Get-CimInstance Win32_Service -Filter "Name='$ServiceName'" -ErrorAction SilentlyContinue
+    if ($i -and $i.PathName) { return [string]$i.PathName }
+    return ''
 }
 
 function Assert-NotLink([string]$Path) {
