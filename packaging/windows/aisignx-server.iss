@@ -2,12 +2,16 @@
 ; which passes the defines below, defines the "aisignx" sign tool and checks the result. See docs/server-setup.md.
 ;
 ; What it does (as administrator, 64-bit Windows 10 1809 / Server 2019 or later):
-;   pages: install folder, data folder, ports (checked to be free), firewall and ffmpeg options;
+;   pages: install folder (not shown for an upgrade: it stays where it is), data folder (default
+;          {commonappdata}\AiSignXServer, not ProgramData\AiSignX, which the Windows player's set-up script uses),
+;          ports (checked to be free), firewall and ffmpeg options; Preflight.ps1 checks both folders (new, empty or
+;          this install's; safe folders above them) before anything is copied;
 ;   ffmpeg: downloaded from its publisher (pinned URL and SHA-256 from the bundle's ffmpeg-source.json); a failed
 ;           download only warns, the server then runs without video conversion;
-;   files:  the bundle to {app}\versions\<version>, the setup scripts to {app}\scripts, the signed WinSW wrapper
-;           to {app}\service\AiSignX.exe;
-;   then:   scripts\Install-Server.ps1 (settings, current junction, service, permissions, firewall, start);
+;   files:  the bundle to {app}\versions\<version>, the setup scripts to {app}\scripts (for the uninstaller), the
+;           signed WinSW wrapper to {app}\service\AiSignX.exe;
+;   then:   Install-Server.ps1, run from {tmp} (not from {app}, whose permissions it has not set yet): settings,
+;           current junction, service, permissions, firewall, start;
 ;           the service itself migrates the database, makes its CA and certificate and prints the one-time setup
 ;           link, under its own account (no Python runs as administrator);
 ;   finish: the setup link, and a button to open the setup page on this PC.
@@ -19,12 +23,13 @@
 ; agrees (silent: /CONVERT), becomes this one: same data folder and ports, the old task and files retired only after
 ; the new service answers, rolled back like an upgrade otherwise. Its data is never deleted.
 ; Uninstall: removes the service, the firewall rules and the program files, and asks whether to keep the data
-; folder (default: keep; silent: kept unless /PURGE).
+; folder (default: keep; silent: kept unless /PURGE). It is deleted only when its marker (config\.aisignx-data)
+; matches the DataId in the registry.
 ;
 ; Silent: /VERYSILENT [/DIR=] [/DATADIR=] [/HTTPSPORT=] [/HTTPPORT=] [/LANHTTP=restricted|full] [/NOFFMPEG]
 ;         [/NOFIREWALL] [/CONVERT] [/DBBACKUPDONE]. Exit code 10: the files are installed but configuring the
 ;         service failed; 11: the service did not answer its health check; 12: an upgrade or conversion failed and
-;         was rolled back; 13: rolling back failed too (see <data>\logs\setup).
+;         was rolled back; 13: rolling back failed too (see <data>\logs\setup). /DIR= cannot move an existing install.
 
 #ifndef AppVersion
   #error Build with tools\windows-build\Build-ServerSetup.ps1 (AppVersion is not defined)
@@ -101,7 +106,7 @@ SignToolRetryDelay=5000
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Messages]
-HelpTextNote=AiSignX options:%n/DATADIR="C:\ProgramData\AiSignX"  data folder%n/HTTPSPORT=8443  /HTTPPORT=5000%n/LANHTTP=restricted|full%n/NOFFMPEG  do not download ffmpeg%n/NOFIREWALL  add no firewall rules%n/CONVERT  convert an install-server.ps1 install%n/DBBACKUPDONE  upgrade a server that uses a database server%nUninstall: /PURGE also deletes the data folder.
+HelpTextNote=AiSignX options:%n/DATADIR="C:\ProgramData\AiSignXServer"  data folder (new installs)%n/HTTPSPORT=8443  /HTTPPORT=5000%n/LANHTTP=restricted|full%n/NOFFMPEG  do not download ffmpeg%n/NOFIREWALL  add no firewall rules%n/CONVERT  convert an install-server.ps1 install%n/DBBACKUPDONE  upgrade a server that uses a database server%nUninstall: /PURGE also deletes the data folder.
 
 [Files]
 Source: "{#BundleDir}\*"; DestDir: "{app}\versions\{#AppVersion}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -112,11 +117,17 @@ Source: "{#WinswExe}"; DestDir: "{app}\service"; DestName: "AiSignX.exe"; Flags:
 #else
 Source: "{#WinswExe}"; DestDir: "{app}\service"; DestName: "AiSignX.exe"; Flags: ignoreversion
 #endif
-; For the checks before anything is copied (extracted to {tmp} only).
+; Extracted to {tmp} only: the checks before anything is copied, and Install-Server.ps1 with what it runs (setup runs
+; them from {tmp}, never from {app}\scripts, whose permissions are set only by Install-Server.ps1).
 Source: "{#SetupScripts}\Preflight.ps1"; Flags: dontcopy
 Source: "{#SetupScripts}\Get-InstallState.ps1"; Flags: dontcopy
 Source: "{#SetupScripts}\ServerSetup.Common.ps1"; Flags: dontcopy
 Source: "{#SetupScripts}\ServerSetup.Upgrade.ps1"; Flags: dontcopy
+Source: "{#SetupScripts}\ServerSetup.Folders.ps1"; Flags: dontcopy
+Source: "{#SetupScripts}\Install-Server.ps1"; Flags: dontcopy
+Source: "{#SetupScripts}\Set-ServerAccess.ps1"; Flags: dontcopy
+Source: "{#SetupScripts}\Set-ServerFirewall.ps1"; Flags: dontcopy
+Source: "{#SetupScripts}\AiSignX.xml.template"; Flags: dontcopy
 
 [Registry]
 ; Read by later setups (upgrade, repair) and by the uninstaller. Nothing else lives under Software\AiSignX\Server.
@@ -143,9 +154,9 @@ var
   OptionsPage: TInputOptionWizardPage;
   DownloadPage: TDownloadWizardPage;
   ResultMemo: TNewMemo;
-  PrevDataDir, FfmpegZip, FfmpegWarning, InstallStatus, InstallError, LanHttp: String;
+  PrevDataDir, PrevInstallDir, FfmpegZip, FfmpegWarning, InstallStatus, InstallError, LanHttp: String;
   SetupLinks, InstallWarnings: TStringList;
-  UninstallDataDir: String;
+  UninstallDataDir, UninstallDataId: String;
   { What Get-InstallState.ps1 found when setup started. }
   StateInstalled, StateCompare, StateLegacyDir, StateLegacyData, StateDatabase, PrevVersion, InstallMode: String;
   StateLegacyHttp, StateLegacyHttps, StateLegacyNginx: Integer;
@@ -188,7 +199,7 @@ var
 begin
   Result := '';
   if (Length(Path) < 4) or not IsLetter(Path[1]) or (Path[2] <> ':') or (Path[3] <> '\') or (Path[4] = '\') then
-    Result := What + ' must be a full local path such as C:\ProgramData\AiSignX (not a drive root).'
+    Result := What + ' must be a full local path such as C:\ProgramData\AiSignXServer (not a drive root).'
   else if (Pos('..', Path) > 0) or (Pos('\\', Path) > 0) or (Path[Length(Path)] = '\') then
     Result := What + ' must not contain .. or \\ or end with \.'
   else
@@ -381,6 +392,16 @@ begin
   if Result = '' then Result := PathError(Data, 'The data folder');
   if (Result = '') and (IsInside(Data, App) or IsInside(App, Data)) then
     Result := 'The data folder and the install folder must be separate folders.';
+  { An installed server is upgraded where it is: Install-Server.ps1 finds the version, the data copy and the
+    rollback in that folder, so another folder would look like a new install. }
+  if (Result = '') and (PrevInstallDir <> '') and not Converting and (CompareText(App, PrevInstallDir) <> 0) then
+    Result := 'AiSignX Server is installed in ' + PrevInstallDir + '. Setup upgrades it there and cannot move it ' +
+      '(/DIR= is for new installs; to move it, back up, uninstall and install again).';
+  { The Windows player's set-up script keeps setup.json in its folder and lets Users change it (Preflight.ps1 checks
+    the folder fully). }
+  if (Result = '') and FileExists(AddBackslash(Data) + 'setup.json') then
+    Result := Data + ' holds setup.json from the Windows player set-up script, which lets Users change that folder. ' +
+      'Use another data folder, such as ' + ExpandConstant('{commonappdata}\AiSignXServer') + '.';
   { An upgrade or a conversion keeps its data folder: the copy and the rollback are of that folder. }
   if (Result = '') and (IsUpgrade or Converting) and (PrevDataDir <> '') and (CompareText(Data, PrevDataDir) <> 0) then
     Result := 'This server keeps its data in ' + PrevDataDir + '. Setup cannot move it during an upgrade or a ' +
@@ -406,11 +427,14 @@ var
 begin
   ExtractTemporaryFile('Preflight.ps1');
   ExtractTemporaryFile('ServerSetup.Common.ps1');
+  ExtractTemporaryFile('ServerSetup.Upgrade.ps1');
+  ExtractTemporaryFile('ServerSetup.Folders.ps1');
   ResultFile := ExpandConstant('{tmp}\preflight.txt');
   DeleteFile(ResultFile);
   Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\Preflight.ps1') + '"' +
     ' -Ports "' + GetHttpsPort('') + ',' + GetHttpPort('') + '"' +
     ' -InstallDir "' + RemoveBackslashUnlessRoot(WizardDirValue) + '"' +
+    ' -DataDir "' + GetDataDir('') + '"' +
     ' -ResultFile "' + ResultFile + '"';
   if Stop then
     Params := Params + ' -Stop';
@@ -442,6 +466,8 @@ begin
   InstallWarnings := TStringList.Create;
   PrevDataDir := RegValue('DataDir', '');
   if Converting then PrevDataDir := StateLegacyData;
+  PrevInstallDir := RemoveBackslashUnlessRoot(RegValue('InstallDir', ''));
+  if (PrevInstallDir <> '') and not DirExists(PrevInstallDir) then PrevInstallDir := '';
   LanHttp := Lowercase(Trim(ExpandConstant('{param:LANHTTP|}')));
 
   DataDirPage := CreateInputDirPage(wpSelectDir, 'Data folder', 'Where should AiSignX keep its data?',
@@ -452,7 +478,7 @@ begin
   if Converting then
     DataDirPage.Values[0] := ExpandConstant('{param:DATADIR|' + StateLegacyData + '}')
   else
-    DataDirPage.Values[0] := ExpandConstant('{param:DATADIR|' + RegValue('DataDir', ExpandConstant('{commonappdata}\AiSignX')) + '}');
+    DataDirPage.Values[0] := ExpandConstant('{param:DATADIR|' + RegValue('DataDir', ExpandConstant('{commonappdata}\AiSignXServer')) + '}');
 
   if Converting then
     PortsPage := CreateInputQueryPage(DataDirPage.ID, 'Ports', 'Which ports should the server use?',
@@ -497,8 +523,9 @@ end;
 
 function ShouldSkipPage(PageID: Integer): Boolean;
 begin
-  { An existing install keeps its data folder (an upgrade or a conversion cannot move it). }
-  Result := (PageID = DataDirPage.ID) and (PrevDataDir <> '') and (ExpandConstant('{param:DATADIR|}') = '');
+  { An existing install keeps its install folder and its data folder (an upgrade or a conversion cannot move them). }
+  Result := ((PageID = wpSelectDir) and (PrevInstallDir <> '') and not Converting) or
+    ((PageID = DataDirPage.ID) and (PrevDataDir <> '') and (ExpandConstant('{param:DATADIR|}') = ''));
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
@@ -567,9 +594,18 @@ var
   Code, I, P: Integer;
   Lines: TArrayOfString;
 begin
+  (* From setup's own temp folder (this administrator's), not from the scripts folder of the install: nothing in the
+     install folder runs as administrator before Install-Server.ps1 has checked it. *)
+  ExtractTemporaryFile('Install-Server.ps1');
+  ExtractTemporaryFile('ServerSetup.Common.ps1');
+  ExtractTemporaryFile('ServerSetup.Upgrade.ps1');
+  ExtractTemporaryFile('ServerSetup.Folders.ps1');
+  ExtractTemporaryFile('Set-ServerAccess.ps1');
+  ExtractTemporaryFile('Set-ServerFirewall.ps1');
+  ExtractTemporaryFile('AiSignX.xml.template');
   ResultFile := ExpandConstant('{tmp}\install-result.txt');
   DeleteFile(ResultFile);
-  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\scripts\Install-Server.ps1') + '"' +
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\Install-Server.ps1') + '"' +
     ' -InstallDir "' + RemoveBackslashUnlessRoot(ExpandConstant('{app}')) + '"' +
     ' -Version "{#AppVersion}"' +
     ' -DataDir "' + GetDataDir('') + '"' +
@@ -606,7 +642,11 @@ begin
         else if Key = 'link' then SetupLinks.Add(Value)
         else if Key = 'previous' then PrevVersion := Value
         else if Key = 'mode' then InstallMode := Value;
-        Log('Install-Server.ps1: ' + Line);
+        { The one-time setup link carries its token: never in the setup log (SetupLogging). }
+        if Key = 'link' then
+          Log('Install-Server.ps1: link=<hidden>')
+        else
+          Log('Install-Server.ps1: ' + Line);
       end;
     if (Code <> 0) and (InstallError = '') then
       InstallError := 'Install-Server.ps1 failed with exit code ' + IntToStr(Code) + '.';
@@ -624,7 +664,7 @@ begin
         'The log is in ' + GetDataDir('') + '\logs\setup.', mbError, MB_OK, IDOK)
     else
       SuppressibleMsgBox('The ' + InstallMode + ' did not work, and undoing it did not fully work either:' + #13#10#13#10 +
-        InstallError + #13#10#13#10 + 'The data copy is in ' + GetDataDir('') + '\backups (pre-upgrade-... or pre-convert-...). ' +
+        InstallError + #13#10#13#10 + 'The data copy is in ' + GetDataDir('') + '\setup-backups (pre-upgrade-... or pre-convert-...). ' +
         'The log is in ' + GetDataDir('') + '\logs\setup.', mbCriticalError, MB_OK, IDOK);
   end else if InstallError <> '' then begin
     InstallStatus := 'error';
@@ -717,6 +757,7 @@ function InitializeUninstall: Boolean;
 begin
   Result := True;
   UninstallDataDir := RegValue('DataDir', '');
+  UninstallDataId := RegValue('DataId', '');
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -735,9 +776,16 @@ begin
   Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\scripts\Uninstall-Server.ps1') + '"' +
     ' -InstallDir "' + RemoveBackslashUnlessRoot(ExpandConstant('{app}')) + '"';
   if UninstallDataDir <> '' then Params := Params + ' -DataDir "' + UninstallDataDir + '"';
+  if UninstallDataId <> '' then Params := Params + ' -DataId "' + UninstallDataId + '"';
   if Purge then Params := Params + ' -PurgeData';
   Log('Running Uninstall-Server.ps1 ' + Params);
-  if not Exec(PowerShellExe, Params, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) or (Code <> 0) then
+  if not Exec(PowerShellExe, Params, ExpandConstant('{sys}'), SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := -1;
+  if Code = 3 then
+    SuppressibleMsgBox('The data folder was kept: ' + UninstallDataDir + ' has no AiSignX data marker matching this ' +
+      'install (config\.aisignx-data), so it may not be this server''s folder. Delete it by hand if you are sure.',
+      mbInformation, MB_OK, IDOK)
+  else if Code <> 0 then
     SuppressibleMsgBox('Removing the AiSignX service or its firewall rules did not fully work (exit code ' + IntToStr(Code) +
       '). Check with "sc.exe query AiSignX" and Windows Firewall after the uninstall.', mbError, MB_OK, IDOK);
 end;

@@ -4,7 +4,10 @@
     changing anything outside a temp folder: every script parses, the service SID equals "sc showsid AiSignX",
     the WinSW XML fills in and parses, unsafe paths are refused, the settings file keeps other lines, the setup
     links are read from a service log, ffmpeg unpacks from the cached zip (when Get-Sources.ps1 -Ffmpeg fetched it),
-    Set-ServerAccess.ps1 -DryRun prints its icacls commands, and Preflight.ps1 checks the ports 8443 and 5000.
+    Set-ServerAccess.ps1 -DryRun prints the icacls commands it should (data folder locked, never reset; OWNER
+    RIGHTS; owners in instance, tls, config), Preflight.ps1 checks the ports 8443 and 5000 and refuses an install
+    folder that is not empty, and the setup program (aisignx-server.iss) runs Install-Server.ps1 from {tmp} with
+    everything it needs, defaults to ProgramData\AiSignXServer and never logs the setup link.
     It does not install anything: the real install needs administrator rights (docs/server-setup.md).
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File tools\windows-build\Test-SetupScripts.ps1
@@ -31,7 +34,7 @@ if ($sc -notmatch [regex]::Escape($mine)) { throw "SID mismatch: $mine vs $sc" }
 "sid: ok $mine"
 
 # Service XML.
-$xml = New-ServiceXml (Join-Path $dir 'AiSignX.xml.template') 'C:\Program Files\AiSignX\Server' 'C:\ProgramData\AiSignX' 8443 5000 $true
+$xml = New-ServiceXml (Join-Path $dir 'AiSignX.xml.template') 'C:\Program Files\AiSignX\Server' 'C:\ProgramData\AiSignXServer' 8443 5000 $true
 $x = [xml]$xml
 if ($x.service.id -ne 'AiSignX' -or $x.service.executable -ne 'C:\Program Files\AiSignX\Server\current\python\python.exe') { throw 'xml values' }
 if (@($x.service.env).Count -ne 5) { throw "env count $(@($x.service.env).Count)" }
@@ -48,9 +51,9 @@ Assert-SafePath 'C:\Program Files\AiSignX\Server' 'x'
 # Env file keeps other lines and replaces keys.
 $env1 = Join-Path $Work 'a.env'
 [IO.File]::WriteAllText($env1, "# mine`r`nAISIGNX_HTTP_PORT=1`r`nOTHER=2`r`n")
-Write-EnvFile $env1 ([ordered]@{ AISIGNX_HTTP_PORT = '5000'; AISIGNX_INSTANCE_DIR = 'C:\ProgramData\AiSignX\instance' })
+Write-EnvFile $env1 ([ordered]@{ AISIGNX_HTTP_PORT = '5000'; AISIGNX_INSTANCE_DIR = 'C:\ProgramData\AiSignXServer\instance' })
 $t = Get-Content $env1
-if ($t -notcontains "AISIGNX_HTTP_PORT='5000'" -or $t -notcontains 'OTHER=2' -or $t -notcontains "AISIGNX_INSTANCE_DIR='C:\ProgramData\AiSignX\instance'") { throw "env: $t" }
+if ($t -notcontains "AISIGNX_HTTP_PORT='5000'" -or $t -notcontains 'OTHER=2' -or $t -notcontains "AISIGNX_INSTANCE_DIR='C:\ProgramData\AiSignXServer\instance'") { throw "env: $t" }
 'env: ok'
 
 # Setup links from a service log.
@@ -74,13 +77,44 @@ if ($zip -and (Test-Path $zip)) {
     'ffmpeg: ok'
 } else { 'ffmpeg: skipped (no built bundle in dist-server, or the zip is not cached)' }
 
-# Access script, dry run.
-& (Join-Path $dir 'Set-ServerAccess.ps1') -InstallDir 'C:\Program Files\AiSignX\Server' -DataDir 'C:\ProgramData\AiSignX' -DryRun
+# Access script, dry run (a data folder that does not exist here, so nothing in it is walked).
+$dd = 'C:\ProgramData\AiSignXServer-dry-run'
+$out = @(& (Join-Path $dir 'Set-ServerAccess.ps1') -InstallDir 'C:\Program Files\AiSignX\Server' -DataDir $dd -DryRun 6>&1 | ForEach-Object { "$_" })
+$svcSid = Get-ServiceSid 'AiSignX'
+foreach ($must in "icacls.exe $dd /setowner *$SidAdmins /L /Q",
+                  "icacls.exe $dd /inheritance:r /grant:r *${SidAdmins}:(OI)(CI)F *${SidSystem}:(OI)(CI)F *${svcSid}:(OI)(CI)RX /L /Q",
+                  "icacls.exe $dd\uploads /grant *${svcSid}:(RX,W) *${svcSid}:(OI)(CI)(IO)M *S-1-3-4:(OI)(CI)(IO)RX /L /Q") {
+    if (-not ($out | Where-Object { $_.EndsWith("[dry run] $must") })) { throw "Set-ServerAccess dry run lacks: $must`n$($out -join "`n")" }
+}
+if ($out | Where-Object { $_.Contains("icacls.exe $dd /reset") }) { throw 'Set-ServerAccess resets the data folder itself (it would inherit ProgramData''s rules for a moment).' }
+'access dry run: ok'
 # Port check (no admin needed for Get-NetTCPConnection).
 $r = Join-Path $Work 'pre.txt'
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'Preflight.ps1') -Ports '8443,5000' -ResultFile $r
 if ($LASTEXITCODE -notin 0, 3) { throw "Preflight exit $LASTEXITCODE" }
 "preflight: exit $LASTEXITCODE ($(Get-Content $r))"
+# Folder check before anything is copied: a folder with files that is not the installed one is refused (exit 5).
+$notEmpty = Join-Path $Work 'not-empty'
+New-Item -ItemType Directory $notEmpty | Out-Null; 'x' | Set-Content (Join-Path $notEmpty 'x.txt')
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $dir 'Preflight.ps1') -Ports '8443,5000' -InstallDir $notEmpty -DataDir (Join-Path $Work 'data') -RegistryKey 'HKCU:\Software\AiSignX-test-none' -ResultFile $r
+if ($LASTEXITCODE -ne 5) { throw "Preflight accepted $notEmpty (exit ${LASTEXITCODE}: $(Get-Content $r))" }
+"preflight folders: refused ($(Get-Content $r))"
+
+# The setup program: scripts from {tmp}, everything Install-Server.ps1 loads extracted there, the new default data
+# folder, no setup link in the log.
+$iss = [IO.File]::ReadAllText((Join-Path $Repo 'packaging\windows\aisignx-server.iss'))
+if ($iss -notmatch [regex]::Escape("ExpandConstant('{tmp}\Install-Server.ps1')") -or $iss -match [regex]::Escape('{app}\scripts\Install-Server.ps1')) { throw 'aisignx-server.iss does not run Install-Server.ps1 from {tmp}.' }
+$installer = [IO.File]::ReadAllText((Join-Path $dir 'Install-Server.ps1')) + [IO.File]::ReadAllText((Join-Path $dir 'Set-ServerAccess.ps1'))
+$needed = @('Install-Server.ps1') + @([regex]::Matches($installer, "Join-Path \`$PSScriptRoot '([^']+)'") | ForEach-Object { $_.Groups[1].Value }) | Sort-Object -Unique
+foreach ($n in $needed) {
+    if ($iss -notmatch ('Source: "\{#SetupScripts\}\\' + [regex]::Escape($n) + '"; Flags: dontcopy')) { throw "aisignx-server.iss does not list $n for {tmp}." }
+    if ($iss -notmatch ("ExtractTemporaryFile\('" + [regex]::Escape($n) + "'\)")) { throw "aisignx-server.iss does not extract $n." }
+}
+if ($iss -notmatch [regex]::Escape("{commonappdata}\AiSignXServer") -or $iss -match [regex]::Escape("{commonappdata}\AiSignX'")) { throw 'aisignx-server.iss: the default data folder is not ProgramData\AiSignXServer.' }
+if ($iss -notmatch "if Key = 'link' then\s+Log\('Install-Server\.ps1: link=<hidden>'\)\s+else\s+Log\('Install-Server\.ps1: ' \+ Line\)") { throw 'aisignx-server.iss may log the setup link.' }
+if (@([regex]::Matches($iss, "Log\('Install-Server\.ps1: '[^)]*\bLine\b")).Count -ne 1) { throw 'aisignx-server.iss logs Install-Server.ps1 result lines in more than one place.' }
+if ($installer -match 'Write-(Host|Step|Output)[^\r\n]*\$l\b') { throw 'Install-Server.ps1 prints the setup link into its transcript.' }
+'setup program: ok'
 cmd /c rmdir /s /q "$Work"
 # Upgrade, rollback and conversion helpers.
 & (Join-Path $PSScriptRoot 'Test-UpgradeHelpers.ps1') -Repo $Repo
