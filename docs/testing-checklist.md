@@ -297,8 +297,8 @@ this section has been run yet.
 | R1 | Run `AiSignX-Server-Setup-<version>.exe` on a clean Windows 11 PC, accept the defaults | Pages: install folder, data folder, ports, options; ffmpeg downloads; finish page shows a setup link and opens `http://localhost:5000/setup/` | |
 | R2 | `sc.exe qc AiSignX`, `sc.exe qprivs AiSignX`, `Get-Service AiSignX` | Runs as `NT SERVICE\AiSignX`, delayed auto start, only the two privileges, Running | |
 | R3 | Create the admin in the wizard, then sign in from another PC at `https://<server>:8443/` | Works (certificate warning until the CA is trusted) | |
-| R4 | `icacls "C:\Program Files\AiSignX\Server"`, `icacls C:\ProgramData\AiSignX`, `icacls C:\ProgramData\AiSignX\tls\ca.key` | As in "Permissions": no Users entry on the data folder; the key only for the service, Administrators, SYSTEM | |
-| R5 | As a normal (non-admin) user, try to open `C:\ProgramData\AiSignX` | Access denied | |
+| R4 | `icacls "C:\Program Files\AiSignX\Server"`, `icacls C:\ProgramData\AiSignXServer`, `icacls C:\ProgramData\AiSignXServer\tls\ca.key`, `icacls C:\ProgramData\AiSignXServer\uploads` | As in "Permissions": no Users entry on the data folder; the key only for the service, Administrators, SYSTEM, owned by Administrators; `OWNER RIGHTS` (RX, inherit only) on uploads | |
+| R5 | As a normal (non-admin) user, try to open `C:\ProgramData\AiSignXServer` | Access denied | |
 | R6 | Upload a video, add a web page | Video gets a duration and thumbnail (ffmpeg); web page gets a screenshot (Edge under the virtual account) | |
 | R7 | Reboot, do not sign in, wait 2 minutes | Server answers | |
 | R8 | End the `python.exe` of the service in Task Manager | The service starts it again within about 10 seconds | |
@@ -306,11 +306,12 @@ this section has been run yet.
 | R10 | Setup with a port in use (start something on 8443 first) | The Ports page says which program uses it | |
 | R11 | Silent: `setup.exe /VERYSILENT /SUPPRESSMSGBOXES /HTTPSPORT=9443 /HTTPPORT=5080 /NOFFMPEG /LOG=C:\Windows\Temp\s.log`; `echo $LASTEXITCODE` | Exit 0, server on 9443/5080, firewall rules for both ports | |
 | R12 | On a Public network, with the firewall option | Finish page notes that the network is Public | |
-| R13 | Uninstall, answer **Yes** (keep) | Service, firewall rules and program folder gone; `C:\ProgramData\AiSignX` still there; `C:\Program Files\AiSignX\Agent` untouched | |
-| R14 | Install again | Uses the kept data folder; no new setup link (admin exists); paired screens reconnect | |
+| R13 | Uninstall, answer **Yes** (keep) | Service, firewall rules and program folder gone; `C:\ProgramData\AiSignXServer` still there; `C:\Program Files\AiSignX\Agent` untouched | |
+| R14 | Install again | Uses the kept data folder (its marker is accepted, `DataId` written again); no new setup link (admin exists); paired screens reconnect | |
 | R15 | `unins000.exe /VERYSILENT /PURGE` | The data folder is deleted too | |
+| R15a | Change `config\.aisignx-data` to another GUID, then `unins000.exe /VERYSILENT /PURGE` | The data folder is kept; the uninstaller says the marker does not match | |
 | R16 | Windows 10 1809 and Server 2022 | Same as R1 to R3 | |
-| R17 | Upgrade: build a setup with a higher `__version__`, run it over R1's install with a paired screen | `backups\pre-upgrade-<old>-<new>-...` appears; finish page says "upgraded"; `current` points at the new version; the screen reconnects; Apps list shows the new version | |
+| R17 | Upgrade: build a setup with a higher `__version__`, run it over R1's install with a paired screen | Install and data folder pages skipped; `setup-backups\pre-upgrade-<old>-<new>-...` appears with `hashes.txt`, and `icacls` on `setup-backups` shows only Administrators and SYSTEM; finish page says "upgraded"; `current` points at the new version; the screen reconnects; Apps list shows the new version | |
 | R18 | Upgrade again to a third version | Only the last two `versions\` folders remain; ffmpeg was not downloaded again (same pin) | |
 | R19 | Rollback: in a test build, make `service_entry` exit at once (or block the HTTPS port with another program after Preflight), then upgrade | Exit code 12; the old version runs and answers; `current` points back; the database is the pre-upgrade one; Apps list shows the old version | |
 | R20 | Run R1's setup (older version) over the newer install | Refused at the start, nothing changes | |
@@ -319,6 +320,12 @@ this section has been run yet.
 | R23 | Conversion rollback: block the new HTTPS port with another program after the Ports page, then convert | Exit code 12; the `AiSignX` service is gone; the old task is enabled and the old server answers on its port | |
 | R24 | After a conversion, run `scripts\install-server.ps1` | It refuses (the `AiSignX` service exists) | |
 | R25 | Silent setup on a PC with an `install-server.ps1` install, without and with `/CONVERT` | Without: refused, nothing changes; with: converted | |
+| R26 | After R21: `icacls` and the owners (`Get-Acl`) of `C:\ProgramData\AiSignX`, its `instance\aisignx.db`, `instance\secret_key`, `tls\ca.key`, `tls\server.key` | Owner Administrators everywhere (not LOCAL SERVICE); no LOCAL SERVICE rule; `config\.aisignx-data` exists and its GUID is `DataId` in `HKLM\SOFTWARE\AiSignX\Server` | |
+| R27 | Upgrade silently with `/DIR="C:\AiSignX2"` | Refused before anything is copied (the server is installed elsewhere); the old server runs | |
+| R28 | New install with `/DATADIR=C:\ProgramData\AiSignX` on a PC where the Windows player's set-up script ran (it has `setup.json` or a Users rule) | Refused before anything is copied | |
+| R29 | New install with `/DATADIR=` a folder with some files in it, and with `/DIR=` a non-empty folder or `C:\AiSignX\Server` | Each refused (not empty; Authenticated Users may change new folders in `C:\`) | |
+| R30 | Fresh install with `/LOG`: read the log | It shows `link=<hidden>`, never `token=` | |
+| R31 | Upgrade a 3.0.0b1 install (data in `C:\ProgramData\AiSignX`) | Accepted; the marker and `DataId` appear; old copies in `backups\pre-upgrade-...` are left alone | |
 
 ---
 

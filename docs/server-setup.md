@@ -22,9 +22,10 @@ its own Python (the [server bundle](windows-bundle.md)), so nothing else has to 
 Run the setup program and follow the pages:
 
 1. **Install folder:** default `C:\Program Files\AiSignX\Server`. Never the parent `AiSignX` folder, which also
-   holds the Windows agent.
-2. **Data folder:** default `C:\ProgramData\AiSignX`. The database, uploaded media, certificates, backups and logs.
-   An existing install keeps its data folder; the page is skipped.
+   holds the Windows agent. An existing install keeps its folder; the page is skipped.
+2. **Data folder:** default `C:\ProgramData\AiSignXServer`. The database, uploaded media, certificates, backups and
+   logs. An existing install keeps its data folder; the page is skipped. (Not `C:\ProgramData\AiSignX`: the
+   Windows player's set-up script uses that folder and lets Users change it.)
 3. **Ports:** HTTPS (default 8443) and the restricted plain HTTP port (default 5000). Setup checks that no other
    program listens on them.
 4. **Options:** open the ports in Windows Firewall (on by default), and download ffmpeg (on by default).
@@ -41,11 +42,12 @@ Windows 11 may block it outright.
 Until an admin account exists, the setup wizard answers only to a browser on the server PC itself (loopback) or
 to a one-time link (`https://<server>:8443/setup/?token=...`, valid 24 hours, until setup is done). The service
 makes a new link each time it starts while setup is not done, and prints it into its log. The finish page shows
-the links from that log. To get a new one later, restart the service and look in the log:
+the links from that log; setup's own log (`/LOG`) writes `link=<hidden>` instead. To get a new one later, restart
+the service and look in the log:
 
 ```powershell
 Restart-Service AiSignX
-Get-Content C:\ProgramData\AiSignX\logs\service\AiSignX.out.log -Tail 20
+Get-Content C:\ProgramData\AiSignXServer\logs\service\AiSignX.out.log -Tail 20
 ```
 
 (`"C:\Program Files\AiSignX\Server\current\AiSignX-Flask.cmd" setup url` also works, as administrator, but it
@@ -59,8 +61,8 @@ AiSignX-Server-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG="C:\Window
 
 | Option | Meaning |
 |---|---|
-| `/DIR="C:\Program Files\AiSignX\Server"` | Install folder (Inno Setup's own option) |
-| `/DATADIR="D:\AiSignX"` | Data folder (default `C:\ProgramData\AiSignX`, or the existing one) |
+| `/DIR="C:\Program Files\AiSignX\Server"` | Install folder (Inno Setup's own option; new installs only) |
+| `/DATADIR="D:\AiSignX"` | Data folder (default `C:\ProgramData\AiSignXServer`, or the existing one; new installs only) |
 | `/HTTPSPORT=8443` | HTTPS port |
 | `/HTTPPORT=5000` | Restricted plain HTTP port |
 | `/LANHTTP=restricted` or `full` | `full` lets screens use plain HTTP (Advanced; Secure cookies are then off) |
@@ -81,15 +83,45 @@ administrator rights first).
 
 Folder names may not contain any of `" % & | < > ^ ' # ! ; = `` ` `` $ * ?` or `..`, and must be full local paths.
 
+### Which folders setup accepts
+
+Setup changes the permissions of both folders and the uninstaller may delete the data folder, so it is picky
+(`ServerSetup.Folders.ps1`, run before anything is copied and again before anything runs):
+
+- **Never** a folder Windows or other programs use: ProgramData, Program Files (both), Windows or anything in it,
+  the Users folder, Public, or a user profile.
+- **Install folder:** new, empty, or the folder this server is installed in (an upgrade cannot move it; `/DIR=`
+  is for new installs). Every folder above it must be owned by Administrators, SYSTEM or TrustedInstaller and
+  give nobody else the right to add, delete or rename anything in it (the drive root may let users add folders),
+  and what setup puts in it must not inherit such a right. So `C:\Program Files\AiSignX\Server` passes and a new
+  `C:\AiSignX\Server` does not (`C:\` lets Authenticated Users change new folders). Everything already in it must
+  be owned by Administrators, SYSTEM or TrustedInstaller.
+- **Data folder:** new, empty, or one setup made: setup writes `config\.aisignx-data` with a GUID and keeps the
+  same GUID as `DataId` in `HKLM\SOFTWARE\AiSignX\Server`. A data folder with another install's GUID is refused.
+  A kept data folder (after an uninstall that kept it) is used again. A conversion uses the old install's folder.
+  Refused: a link, a folder not owned by Administrators or SYSTEM, a folder holding the Windows player's
+  `setup.json`, and a folder that gives Users, Authenticated Users, Everyone, CREATOR OWNER (or a similar group)
+  any right. No folder above it may let anyone else delete or rename what is in it.
+- An existing AiSignX service must run from the install folder.
+
+A 3.0.0b1 install has no marker yet: setup accepts its data folder because the registry names it and it has
+`config\aisignx.env`, and writes the marker then.
+
 ## What setup does
 
-1. Checks the ports (a running AiSignX of this install counts as free) and stops the AiSignX service if it runs.
+1. Checks both folders (above), then the ports (a running AiSignX of this install counts as free), and stops the
+   AiSignX service if it runs.
 2. Downloads ffmpeg, if chosen, from the URL pinned in the bundle's `ffmpeg-source.json`, and refuses it unless
    the SHA-256 matches. A failed or cancelled download only warns: setup goes on without ffmpeg.
-3. Copies the bundle to `<install>\versions\<version>`, the setup scripts to `<install>\scripts` and the signed
-   WinSW service wrapper to `<install>\service\AiSignX.exe`.
-4. Runs `<install>\scripts\Install-Server.ps1` as administrator:
-   - makes the data folders and writes `<data>\config\aisignx.env` (instance folder, ports, other lines kept);
+3. Copies the bundle to `<install>\versions\<version>`, the setup scripts to `<install>\scripts` (for the
+   uninstaller) and the signed WinSW service wrapper to `<install>\service\AiSignX.exe`.
+4. Runs `Install-Server.ps1` as administrator **from setup's own temp folder**, not from `<install>\scripts`:
+   - checks the install folder again, now with the files in it, before it runs the wrapper;
+   - checks the data folder again; makes it if needed and **locks it first** (owner Administrators, no inherited
+     rules, Administrators and SYSTEM full control, the service read only), then refuses any item in it owned by
+     another account (Administrators, SYSTEM and the service are fine), then makes the folders inside it and
+     writes the marker;
+   - writes `<data>\config\aisignx.env` (instance folder, ports, other lines kept);
      `versions\<version>\aisignx-env-file.txt` names that file for the launchers;
    - checks ffmpeg's size and SHA-256 again and unpacks `ffmpeg.exe`, `ffprobe.exe`, `LICENSE` and `README.txt`
      to `versions\<version>\tools\ffmpeg`;
@@ -104,14 +136,17 @@ Folder names may not contain any of `" % & | < > ^ ' # ! ; = `` ` `` $ * ?` or `
 ## Upgrade
 
 Run the setup program of the newer version on the server PC (silent works too). It keeps the install folder, the
-data folder, the ports and the options. Then:
+data folder, the ports and the options (the folder pages are skipped; `/DIR=` or `/DATADIR=` with another folder is
+refused). Then:
 
 1. **A downgrade is refused** when setup starts: an older setup over a newer install changes nothing.
 2. A server that uses a database server (`AISIGNX_DATABASE_URL` other than SQLite) is refused unless you back it up
    yourself and pass `/DBBACKUPDONE`: setup can copy and roll back only the built-in SQLite database.
 3. Setup stops the service and **copies** `<data>\instance` (the database, the secret key, `command_key`) and
-   `config\aisignx.env` into `<data>\backups\pre-upgrade-<from>-<to>-<time>\`, after checking there is room for it.
-   If the copy fails, nothing is changed and the old version starts again.
+   `config\aisignx.env` into `<data>\setup-backups\pre-upgrade-<from>-<to>-<time>\`, after checking there is room
+   for it. `setup-backups` is for Administrators and SYSTEM only (the service cannot read or change it), and each
+   copy has `hashes.txt` with the SHA-256 of every file. If the copy fails, nothing is changed and the old version
+   starts again.
 4. The new version goes to `versions\<new>`. ffmpeg is kept from the old version when it is the same pinned build
    (no download); otherwise it is downloaded as on a new install.
 5. The `current` junction is switched to the new version and the service is started. The service migrates the
@@ -119,17 +154,19 @@ data folder, the ports and the options. Then:
    HTTP and HTTPS (`https://127.0.0.1:<HTTPS port>/healthz`; the server's own certificate is not checked for this
    loopback test).
 6. **If anything fails** after the copy (the files, the service, the health check), setup rolls back: it stops the
-   service, puts the copy of `instance\` and `aisignx.env` back (the new version may already have migrated the
-   database), switches `current` back to the old version and starts it, and waits for it to answer. The finish page
-   (and exit code 12) says what failed; the Apps list and `HKLM\SOFTWARE\AiSignX\Server` show the old version
-   again. If rolling back fails too (exit code 13), the message says which step; the copy is still in
-   `<data>\backups`.
+   service, checks the copy against `hashes.txt` (a changed, added or missing file stops it: nothing is put back),
+   puts the copy of `instance\` and `aisignx.env` back (the new version may already have migrated the database),
+   switches `current` back to the old version and starts it, and waits for it to answer. The finish page (and exit
+   code 12) says what failed; the Apps list and `HKLM\SOFTWARE\AiSignX\Server` show the old version again. If
+   rolling back fails too (exit code 13), the message says which step; the copy is still in `<data>\setup-backups`.
 7. After a good start, setup keeps **the last two versions** (the new one and the one it replaced) and deletes older
    `versions\` folders, and keeps the newest three `pre-upgrade-...` / `pre-convert-...` copies.
 
 The `pre-upgrade-...` copy is a plain file copy, not an AiSignX backup archive: making an archive needs Python, and
 setup never runs Python as administrator. The server's own daily backups (**Backups**) are unaffected. To put a copy
 back by hand: stop the service, replace the contents of `<data>\instance` with the copy's `instance`, and start it.
+Copies made by 3.0.0b1 are in `<data>\backups\pre-upgrade-...`; setup no longer prunes them there, so delete them
+by hand when you no longer need them.
 
 Running the same version's setup again is a **repair**: the same copy and rollback, without a version change.
 
@@ -143,12 +180,17 @@ Changing the data folder during an upgrade or conversion is refused (`/DATADIR=`
 changed. A conversion:
 
 1. reads the old install from its `run-server.ps1`: the program folder, the data folder (`aisignx.env`'s folder,
-   usually `C:\ProgramData\AiSignX`), the HTTP port, and nginx's HTTPS port if `setup-nginx.ps1` put nginx in
-   front;
-2. keeps **the same data folder** (the data folder page is skipped) and suggests **the same ports**: the old HTTP
-   port, and for HTTPS the old built-in HTTPS port, else nginx's port, else 8443;
-3. disables and stops the old scheduled tasks (**AiSignX Server** and nginx's), ends the old Python and nginx, and
-   **copies** `instance\`, `tls\` and the old `aisignx.env` into `<data>\backups\pre-convert-<version>-<time>\`;
+   usually `C:\ProgramData\AiSignX`, the old script's default), the HTTP port, and nginx's HTTPS port if
+   `setup-nginx.ps1` put nginx in front;
+2. keeps **the same data folder**, converted in place (the data folder page is skipped; the new default
+   `AiSignXServer` is only for new installs), and suggests **the same ports**: the old HTTP port, and for HTTPS
+   the old built-in HTTPS port, else nginx's port, else 8443. It refuses the old folder if it holds the Windows
+   player's `setup.json` or gives Users or Everyone any right (the player's set-up script does that when it ran
+   on the same PC);
+3. disables and stops the old scheduled tasks (**AiSignX Server** and nginx's), ends the old Python and nginx,
+   locks the data folder, gives Administrators the ownership of every item in it that `LOCAL SERVICE` (the old
+   server's account) owned (items owned by any other account stop the conversion), writes the marker, and
+   **copies** `instance\`, `tls\` and the old `aisignx.env` into `<data>\setup-backups\pre-convert-<version>-<time>\`;
 4. writes `<data>\config\aisignx.env` from the old `aisignx.env`: every `AISIGNX_*` setting is kept (the secret
    key, mail, limits...), except:
    - the folder settings, which must point at the usual folders in the data folder (setup refuses a conversion
@@ -169,7 +211,9 @@ changed. A conversion:
 **If the new service does not answer**, setup removes the new service and its firewall rules, puts the copy of
 `instance\` and `tls\` back, gives `LOCAL SERVICE` its old rights on the data folder, enables and starts the old
 scheduled tasks again, and waits for the old server on its port (exit code 12). If setup is cancelled or fails after
-it stopped the old server but before this step, it starts the old server again when it exits.
+it stopped the old server but before this step, it starts the old server again when it exits (and gives
+`LOCAL SERVICE` its rights back if it had locked the data folder already). The items Administrators took over stay
+theirs; the old server reaches them through its `LOCAL SERVICE` rule.
 
 The old data is never deleted by a conversion. With nginx, the server serves HTTPS itself with the certificate nginx
 used (`tls\server.crt`, which it keeps because its CA did not issue it), so pinned screens keep working; nginx's
@@ -208,13 +252,17 @@ If the service does not start because of the reduced privileges (not tried yet),
 | Installers on the Downloads page | `<data>\downloads\` |
 | Certificates (CA and server key) | `<data>\tls\` |
 | Backups | `<data>\backups\` |
+| Setup's data copies (upgrade, conversion) | `<data>\setup-backups\` (Administrators and SYSTEM only) |
+| Data folder marker | `<data>\config\.aisignx-data` (GUID; also `DataId` in `HKLM\SOFTWARE\AiSignX\Server`) |
 | Server log | `<data>\logs\aisignx.log` (also on **Logs** in the admin) |
 | Service log (setup link, start-up errors) | `<data>\logs\service\AiSignX.out.log`, `AiSignX.err.log`, `AiSignX.wrapper.log` |
 | Setup transcripts | `<data>\logs\setup\` |
 | ffmpeg | `<install>\versions\<version>\tools\ffmpeg\` |
 
-`<data>` is `C:\ProgramData\AiSignX` unless you chose another folder; setup remembers it in
-`HKLM\SOFTWARE\AiSignX\Server`.
+`<data>` is `C:\ProgramData\AiSignXServer` unless you chose another folder (a 3.0.0b1 install or a converted
+install-server.ps1 install keeps `C:\ProgramData\AiSignX`); setup remembers it in `HKLM\SOFTWARE\AiSignX\Server`.
+If the data folder is `C:\ProgramData\AiSignX`, do not run the Windows player's set-up script on the server PC: it
+rewrites that folder's permissions.
 
 ## Permissions
 
@@ -224,10 +272,15 @@ Set by `<install>\scripts\Set-ServerAccess.ps1` (run it again as administrator t
 - **Program folder:** Administrators and SYSTEM full control; the service and Users read and execute. The service
   cannot change any file it runs.
 - **Data folder and `config\`:** Administrators and SYSTEM full control, the service read only, **no access for
-  Users**.
+  Users**. The data folder itself is never reset (that would let it inherit ProgramData's rules for a moment);
+  other rules on it are removed.
 - **`instance`, `uploads`, `downloads`, `backups`, `logs`, `plugin-cache`, `tls`:** the service may create,
-  change and delete what is inside, but not delete or rename the folders themselves.
+  change and delete what is inside, but not delete or rename the folders themselves. An `OWNER RIGHTS` rule
+  takes away the owner's implicit right to change permissions, so files the service makes stay under these rules.
+- **Owners:** everything in `instance\`, `tls\` and `config\` is owned by Administrators (set per item with
+  `icacls <folder>\* /setowner /L`, never through a link).
 - **Key files** (`tls\ca.key`, `tls\server.key`): readable only by the service, Administrators and SYSTEM.
+- **`setup-backups\`:** Administrators and SYSTEM only, no inherited rules.
 
 The script refuses folders that are links (junctions, symbolic links) and a data folder not owned by
 Administrators or SYSTEM, and never uses `icacls /T` (which follows junctions).
@@ -260,8 +313,9 @@ folder?**: **Yes** (the default) keeps the database, media, certificates, backup
 uses them again and paired screens keep trusting the server; **No** deletes the folder for good. The parent
 `C:\Program Files\AiSignX` folder and the Windows agent in it are never touched.
 
-Silent: `unins000.exe /VERYSILENT` keeps the data folder; add `/PURGE` to delete it. A data folder without
-`config\aisignx.env` is never deleted.
+Silent: `unins000.exe /VERYSILENT` keeps the data folder; add `/PURGE` to delete it. The data folder is deleted
+only when its `config\.aisignx-data` holds the `DataId` from the registry; otherwise it is kept and the
+uninstaller says so.
 
 ## Building the setup program
 
@@ -295,11 +349,17 @@ powershell -ExecutionPolicy Bypass -File tools\windows-build\Build-ServerSetup.p
 `tools\windows-build\Test-SetupScripts.ps1` checks the setup scripts without administrator rights: they parse,
 the service SID matches `sc showsid AiSignX`, the service XML fills in, unsafe paths are refused, the settings
 file keeps other lines, the setup links are read from a service log, ffmpeg unpacks from the cached zip,
-`Set-ServerAccess.ps1 -DryRun` and the port check run. It then runs `Test-UpgradeHelpers.ps1`: version order and
-the downgrade check, which version folders are deleted, reading an old install's `run-server.ps1` (and a check
-that `install-server.ps1` still writes the lines it reads), turning the old `aisignx.env` into the new settings,
-the data copy and putting it back (never through a junction), the loopback health probe, and
-`Get-InstallState.ps1` against a fake old install and a fake installed version (in a temporary `HKCU` key).
+`Set-ServerAccess.ps1 -DryRun` gives the expected `icacls` commands, the port check runs, `Preflight.ps1` refuses
+a non-empty install folder, and `aisignx-server.iss` runs `Install-Server.ps1` from `{tmp}` with every script it
+loads, defaults to `AiSignXServer` and logs `link=<hidden>`. It then runs `Test-UpgradeHelpers.ps1`: version
+order and the downgrade check, which version folders are deleted, reading an old install's `run-server.ps1` (and
+a check that `install-server.ps1` still writes the lines it reads), turning the old `aisignx.env` into the new
+settings, the data copy in `setup-backups` (its rules, its SHA-256 list, a changed or added file refused) and
+putting it back (never through a junction), the folder checks against temp folders (well-known folders, the
+marker, new / empty / marked / 3.0.0b1 / legacy data folders, `setup.json`, rights for Users and the like,
+writable or linked folders above the install folder, the owner walk that skips links, the service path), the
+`Set-TreeOwner` and `Lock-DataRoot` commands as a dry run, the loopback health probe, and `Get-InstallState.ps1`
+against a fake old install and a fake installed version (in a temporary `HKCU` key).
 
 ## Not tested yet
 
@@ -310,5 +370,8 @@ phase), reinstalling over a running server, headless Edge for web page screensho
 and Secure cookies on `http://localhost`. Also every part of an upgrade, a rollback and a conversion that changes
 the system: stopping and starting the service and the old scheduled tasks, the junction switch, the HTTPS health
 check against the real server, putting the data copy back, the old `LOCAL SERVICE` rights after a failed
-conversion, and moving the old program files. Only the helper logic is unit-tested. See section R of
+conversion, and moving the old program files. Also the real effect of the folder rules: locking the data folder,
+taking over `LOCAL SERVICE`'s files, the `OWNER RIGHTS` rule, the `DataId` registry value, the `/PURGE` marker
+check, the skipped folder page on an upgrade, and running the scripts from `{tmp}`. Only the helper logic is
+unit-tested (against temp folders owned by the test user). See section R of
 [testing-checklist.md](testing-checklist.md).

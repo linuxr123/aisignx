@@ -52,6 +52,32 @@ Done since the last plan: the device agent and watchdog, signed commands, the Wi
 - Signed with the self-signed AiSignX code-signing certificate, so Windows shows "unknown publisher".
 - No `release.json` for this build: `release-sign.py` takes plain x.y.z versions only, and the release key does not exist yet.
 
+## Unreleased: server setup program, folder safety fixes after review
+
+Only unit-tested (`Test-SetupScripts.ps1`, `Test-UpgradeHelpers.ps1`, against temp folders) and compile-checked. No
+install, upgrade, conversion or uninstall has been run. See [docs/server-setup.md](docs/server-setup.md), "Which
+folders setup accepts", and rows R26 to R31 of the test checklist.
+
+### Changed
+- **New default data folder `C:\ProgramData\AiSignXServer`.** `C:\ProgramData\AiSignX` is the Windows player's
+  set-up folder, and its script lets Users change it. Existing installs and conversions keep their folder.
+- **Setup refuses unsafe folders** before it copies anything: well-known folders (ProgramData, Program Files,
+  Windows, Users, a profile); a data folder that is not new, empty or marked by setup; one with the player's
+  `setup.json` or any right for Users, Everyone and the like; an install folder that is not new, empty or the
+  installed one; folders above the install folder that others may write to; and items owned by other accounts.
+- **Data folder marker:** `config\.aisignx-data` holds a GUID, also stored as `DataId` in
+  `HKLM\SOFTWARE\AiSignX\Server`. `/PURGE` deletes the data folder only when they match.
+- A new data folder is locked (owner, no inherited rules, final rules) before anything is made in it. The data
+  folder itself is no longer reset by `Set-ServerAccess.ps1`.
+- An upgrade skips the install folder page and refuses another `/DIR=`. `Install-Server.ps1` refuses an `AiSignX`
+  service that runs from another folder.
+- Setup runs `Install-Server.ps1` and its helpers from its own temp folder, not from `<install>\scripts`.
+- Data copies before an upgrade or conversion go to `<data>\setup-backups` (Administrators and SYSTEM only), with
+  the SHA-256 of each file. A rollback checks them first and puts nothing back if a file changed.
+- Everything in `instance\`, `tls\` and `config\` is owned by Administrators (a conversion takes over the files
+  `LOCAL SERVICE` owned). An `OWNER RIGHTS` rule takes away the owner's implicit WRITE_DAC in the service's folders.
+- The setup log shows `link=<hidden>` instead of the one-time setup link.
+
 ## Unreleased: server setup upgrades with rollback, and converting an install-server.ps1 install (installer plan steps 15-16)
 
 Built, compiled and signed on the build PC only. No upgrade, rollback or conversion has been run: they need

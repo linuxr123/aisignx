@@ -52,6 +52,15 @@ been installed on a real PC yet. Docker stays the route for Linux.
 - **Folders:** the program folder is read-only to the service. In `C:\ProgramData\AiSignX`, `config\aisignx.env` is read-only to
   it; `instance`, `uploads`, `backups`, `logs`, `plugin-cache` and `tls` are writable. Nothing an admin or SYSTEM ever runs lives
   where the service can write.
+  *Changed after review (2026-11-29): the default data folder is `C:\ProgramData\AiSignXServer`, because the Windows player's
+  set-up script uses `ProgramData\AiSignX` and lets Users change it. A data folder must be new, empty, or carry setup's
+  marker (`config\.aisignx-data`, a GUID that is also `DataId` in `HKLM\SOFTWARE\AiSignX\Server`); a conversion uses the old
+  folder in place. Setup refuses well-known folders, a data folder with the player's `setup.json` or with any right for
+  Users, Everyone and the like, an install folder that is not new, empty or the installed one, and folders above the install
+  folder that others may write to. It locks a new data folder before making anything in it, refuses items owned by other
+  accounts, and runs its scripts from `{tmp}`, not from the install folder. Everything in `instance\`, `tls\` and `config\`
+  is owned by Administrators, and an `OWNER RIGHTS` rule in the writable folders removes the owner's implicit WRITE_DAC
+  (`server-setup\ServerSetup.Folders.ps1`). Unit-tested against temp folders only.*
 - **TLS in the one Python process:** cheroot replaces waitress and serves HTTPS with Python's own `ssl`. On first start the
   service makes its long-lived certificate with `https/certs.py` (computer name, `.local`, its IP addresses, localhost).
   **Gate:** a soak test (60 SSE streams, stalled TLS clients, large downloads, certificate reload) must pass first;
@@ -127,7 +136,12 @@ files stay in `Server\legacy` for one release.
 - *`server-setup\ServerSetup.Upgrade.ps1` (helpers), `Install-Server.ps1` (modes fresh, upgrade, repair, convert),
   `Get-InstallState.ps1` (read when setup starts) and `Preflight.ps1`.*
 - *The data copy is a file copy of `instance\` and `config\aisignx.env` (conversion: `instance\`, `tls\` and the old
-  `aisignx.env`). It is not the server's own `flask backup create`, because that would run Python as admin.*
+  `aisignx.env`). It is not the server's own `flask backup create`, because that would run Python as admin. It goes to
+  `<data>\setup-backups` (Administrators and SYSTEM only, not `backups\`, which the service may change), with the SHA-256
+  of each file recorded at copy time and checked before a rollback puts it back.*
+- *An upgrade cannot change the install folder: the folder page is skipped, another `/DIR=` is refused, and
+  `Install-Server.ps1` refuses an `AiSignX` service that runs from another folder. The one-time setup link is not written
+  to the setup log.*
 - *Health is checked on both ports, HTTPS included. A failed check rolls back, as above.*
 - *"Two older versions are kept" became the last two versions (the new one and the one it replaced). Three data
   copies are kept.*

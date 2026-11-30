@@ -148,7 +148,8 @@ folder. A variable already set in the environment wins over the file.
 
 The folders `uploads`, `backups`, `logs` and `plugin-cache` are placed next to the instance
 folder. That parent is the **data folder**: `server/` in a plain checkout,
-`C:\ProgramData\AiSignX` or `/var/lib/aisignx` with the installers, `/data` in Docker. It holds:
+`C:\ProgramData\AiSignXServer` with the Windows setup program (`C:\ProgramData\AiSignX` with the deprecated
+`install-server.ps1`), `/var/lib/aisignx` with the Linux installer, `/data` in Docker. It holds:
 
 | Where | Contents |
 |---|---|

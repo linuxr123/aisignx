@@ -39,7 +39,7 @@ How the kind and version are found:
   no version cannot be chosen as "newest" and cannot be pushed to screens.
 
 Files are stored with a random name in the **downloads** folder next to `uploads` (for example `server/downloads`,
-`C:\ProgramData\AiSignX\downloads`, `/data/downloads` in Docker); the browser only gets the original file name.
+`C:\ProgramData\AiSignXServer\downloads`, `/data/downloads` in Docker); the browser only gets the original file name.
 The folder is **not part of a backup** ([backup.md](backup.md)): after a restore onto a new machine, upload the
 files again.
 
