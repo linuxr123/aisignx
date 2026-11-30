@@ -56,7 +56,7 @@ Done since the last plan: the device agent and watchdog, signed commands, the Wi
 
 Only unit-tested (`Test-SetupScripts.ps1`, `Test-UpgradeHelpers.ps1`, against temp folders) and compile-checked. No
 install, upgrade, conversion or uninstall has been run. See [docs/server-setup.md](docs/server-setup.md), "Which
-folders setup accepts", and rows R26 to R31 of the test checklist.
+folders setup accepts", and rows R26 to R34 of the test checklist.
 
 ### Changed
 - **New default data folder `C:\ProgramData\AiSignXServer`.** `C:\ProgramData\AiSignX` is the Windows player's
@@ -77,6 +77,19 @@ folders setup accepts", and rows R26 to R31 of the test checklist.
 - Everything in `instance\`, `tls\` and `config\` is owned by Administrators (a conversion takes over the files
   `LOCAL SERVICE` owned). An `OWNER RIGHTS` rule takes away the owner's implicit WRITE_DAC in the service's folders.
 - The setup log shows `link=<hidden>` instead of the one-time setup link.
+- A conversion needs an old install an administrator made: an admin-owned `run-server.ps1` in a safe folder, and a
+  data folder with `install-server.ps1`'s `LOCAL SERVICE` rules. The `AiSignX Server` task counts only when it runs
+  as `LOCAL SERVICE`. A rollback gives `LOCAL SERVICE` its rights back only if the folder had them.
+- Everything in `instance\`, `tls\` and `config\` gets only the rules its folder hands down (`icacls /reset` per
+  folder), so rules `LOCAL SERVICE` added on a converted install go. Other folders only get a new owner.
+- `setup-backups`: any other rule on it is removed, and setup refuses it when an item in it has a rule for another
+  account.
+
+### Fixed
+- When `Install-Server.ps1` refused at its first check (the install folder), it did not start the old service or
+  the old server again.
+- The test for a non-empty install folder was refused for another reason (the temp folder's owner). It now uses
+  `Common Files`.
 
 ## Unreleased: server setup upgrades with rollback, and converting an install-server.ps1 install (installer plan steps 15-16)
 
@@ -86,7 +99,7 @@ administrator rights and a spare PC. Only the helper logic is unit-tested (`Test
 
 ### Added
 - **Upgrade with rollback.** A newer setup over an install stops the service, copies the database folder
-  (`instance\`) and the settings into `<data>\backups\pre-upgrade-<from>-<to>-<time>`, switches the `current`
+  (`instance\`) and the settings into `<data>\setup-backups\pre-upgrade-<from>-<to>-<time>`, switches the `current`
   junction and starts the new version, which migrates the database itself. Setup waits for `/healthz` over plain
   HTTP and HTTPS. If anything fails, it puts the copy back, switches back and starts the old version (exit code 12;
   13 if that fails too).
@@ -117,7 +130,7 @@ rights. See [docs/server-setup.md](docs/server-setup.md) and section R of the te
 ### Added
 - **`AiSignX-Server-Setup-<version>.exe`** (Inno Setup 6): installs the server bundle to
   `C:\Program Files\AiSignX\Server\versions\<version>` behind a `current` junction, with the data in
-  `C:\ProgramData\AiSignX`. Pages for the install folder, the data folder, the ports (checked to be free), the
+  `C:\ProgramData\AiSignXServer`. Pages for the install folder, the data folder, the ports (checked to be free), the
   firewall and ffmpeg. The finish page shows the one-time setup link and opens the setup page on this PC.
 - **ffmpeg is downloaded at install time** from the pin in the bundle's `ffmpeg-source.json` and checked by
   SHA-256 and size. A failed download only warns; the server then runs without video conversion.

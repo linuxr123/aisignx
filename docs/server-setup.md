@@ -103,6 +103,12 @@ Setup changes the permissions of both folders and the uninstaller may delete the
   `setup.json`, and a folder that gives Users, Authenticated Users, Everyone, CREATOR OWNER (or a similar group)
   any right. No folder above it may let anyone else delete or rename what is in it.
 - An existing AiSignX service must run from the install folder.
+- **Converting** (an install made by `install-server.ps1`): its `run-server.ps1` must be a plain file owned by
+  Administrators or SYSTEM that nobody else may change, in a folder that passes the install folder checks above,
+  with `app\` and `venv\` inside it. The **AiSignX Server** scheduled task counts only when it runs as
+  `LOCAL SERVICE` (only an administrator can register that). The data folder must have the `LOCAL SERVICE` rules
+  `install-server.ps1` set, an `aisignx.env` owned by Administrators or SYSTEM, and an `instance\` folder. Every
+  item in it must be owned by Administrators, SYSTEM, the service or `LOCAL SERVICE` before setup changes anything.
 
 A 3.0.0b1 install has no marker yet: setup accepts its data folder because the registry names it and it has
 `config\aisignx.env`, and writes the marker then.
@@ -209,7 +215,8 @@ changed. A conversion:
    `Agent` folder beside them is never touched.
 
 **If the new service does not answer**, setup removes the new service and its firewall rules, puts the copy of
-`instance\` and `tls\` back, gives `LOCAL SERVICE` its old rights on the data folder, enables and starts the old
+`instance\` and `tls\` back, gives `LOCAL SERVICE` its old rights on the data folder (only if the folder had them),
+enables and starts the old
 scheduled tasks again, and waits for the old server on its port (exit code 12). If setup is cancelled or fails after
 it stopped the old server but before this step, it starts the old server again when it exits (and gives
 `LOCAL SERVICE` its rights back if it had locked the data folder already). The items Administrators took over stay
@@ -277,10 +284,13 @@ Set by `<install>\scripts\Set-ServerAccess.ps1` (run it again as administrator t
 - **`instance`, `uploads`, `downloads`, `backups`, `logs`, `plugin-cache`, `tls`:** the service may create,
   change and delete what is inside, but not delete or rename the folders themselves. An `OWNER RIGHTS` rule
   takes away the owner's implicit right to change permissions, so files the service makes stay under these rules.
-- **Owners:** everything in `instance\`, `tls\` and `config\` is owned by Administrators (set per item with
-  `icacls <folder>\* /setowner /L`, never through a link).
+- **Owners and rules:** everything in `instance\`, `tls\` and `config\` is owned by Administrators and has only
+  the rules its folder hands down (set per folder with `icacls <folder>\* /setowner /L` and
+  `icacls <folder>\* /reset /L`, never through a link). So rules `LOCAL SERVICE` added on a converted install go.
+  In the other folders a conversion changes only the owner.
 - **Key files** (`tls\ca.key`, `tls\server.key`): readable only by the service, Administrators and SYSTEM.
-- **`setup-backups\`:** Administrators and SYSTEM only, no inherited rules.
+- **`setup-backups\`:** Administrators and SYSTEM only, no inherited rules; any other rule on it is removed.
+  Setup refuses to copy into it when an item in it is owned by another account or has a rule for one.
 
 The script refuses folders that are links (junctions, symbolic links) and a data folder not owned by
 Administrators or SYSTEM, and never uses `icacls /T` (which follows junctions).
@@ -349,16 +359,20 @@ powershell -ExecutionPolicy Bypass -File tools\windows-build\Build-ServerSetup.p
 `tools\windows-build\Test-SetupScripts.ps1` checks the setup scripts without administrator rights: they parse,
 the service SID matches `sc showsid AiSignX`, the service XML fills in, unsafe paths are refused, the settings
 file keeps other lines, the setup links are read from a service log, ffmpeg unpacks from the cached zip,
-`Set-ServerAccess.ps1 -DryRun` gives the expected `icacls` commands, the port check runs, `Preflight.ps1` refuses
-a non-empty install folder, and `aisignx-server.iss` runs `Install-Server.ps1` from `{tmp}` with every script it
+`Set-ServerAccess.ps1 -DryRun` gives the expected `icacls` commands (with `/reset` in `instance\`, `tls\` and
+`config\`), the port check runs, `Preflight.ps1` refuses a non-empty install folder (`Common Files`, so the
+not-empty check is the one that refuses) and a conversion with no old install, `Install-Server.ps1` starts the
+old server again after a refusal at its first check, and `aisignx-server.iss` runs `Install-Server.ps1` from `{tmp}` with every script it
 loads, defaults to `AiSignXServer` and logs `link=<hidden>`. It then runs `Test-UpgradeHelpers.ps1`: version
 order and the downgrade check, which version folders are deleted, reading an old install's `run-server.ps1` (and
 a check that `install-server.ps1` still writes the lines it reads), turning the old `aisignx.env` into the new
-settings, the data copy in `setup-backups` (its rules, its SHA-256 list, a changed or added file refused) and
+settings, which old installs may be converted (`Get-LegacyProblem`, the task account), the data copy in
+`setup-backups` (its rules, other rules removed, an item with a `LOCAL SERVICE` rule refused, its SHA-256 list,
+a changed or added file refused) and
 putting it back (never through a junction), the folder checks against temp folders (well-known folders, the
 marker, new / empty / marked / 3.0.0b1 / legacy data folders, `setup.json`, rights for Users and the like,
 writable or linked folders above the install folder, the owner walk that skips links, the service path), the
-`Set-TreeOwner` and `Lock-DataRoot` commands as a dry run, the loopback health probe, and `Get-InstallState.ps1`
+`Set-TreeOwner` (with and without `-Reset`) and `Lock-DataRoot` commands as a dry run, the loopback health probe, and `Get-InstallState.ps1`
 against a fake old install and a fake installed version (in a temporary `HKCU` key).
 
 ## Not tested yet
@@ -371,7 +385,8 @@ and Secure cookies on `http://localhost`. Also every part of an upgrade, a rollb
 the system: stopping and starting the service and the old scheduled tasks, the junction switch, the HTTPS health
 check against the real server, putting the data copy back, the old `LOCAL SERVICE` rights after a failed
 conversion, and moving the old program files. Also the real effect of the folder rules: locking the data folder,
-taking over `LOCAL SERVICE`'s files, the `OWNER RIGHTS` rule, the `DataId` registry value, the `/PURGE` marker
+taking over `LOCAL SERVICE`'s files and resetting their rules, the conversion checks on a real old install, the
+restart after a refusal, the `OWNER RIGHTS` rule, the `DataId` registry value, the `/PURGE` marker
 check, the skipped folder page on an upgrade, and running the scripts from `{tmp}`. Only the helper logic is
 unit-tested (against temp folders owned by the test user). See section R of
 [testing-checklist.md](testing-checklist.md).

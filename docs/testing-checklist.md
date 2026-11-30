@@ -326,6 +326,9 @@ this section has been run yet.
 | R29 | New install with `/DATADIR=` a folder with some files in it, and with `/DIR=` a non-empty folder or `C:\AiSignX\Server` | Each refused (not empty; Authenticated Users may change new folders in `C:\`) | |
 | R30 | Fresh install with `/LOG`: read the log | It shows `link=<hidden>`, never `token=` | |
 | R31 | Upgrade a 3.0.0b1 install (data in `C:\ProgramData\AiSignX`) | Accepted; the marker and `DataId` appear; old copies in `backups\pre-upgrade-...` are left alone | |
+| R32 | Upgrade, but make step 0 refuse (for example a file owned by a standard user in `<install>\versions`, copied in after the Ports page) | Exit code with "error"; the `AiSignX` service runs again with the old version | |
+| R33 | As a standard user, register a task named `AiSignX Server` that points at a copy of `run-server.ps1` in your profile, then run setup as admin | No convert prompt for it (the task does not run as LOCAL SERVICE); with `/CONVERT`: refused, nothing changes | |
+| R34 | Before R21's conversion, as LOCAL SERVICE (`psexec -u "NT AUTHORITY\LocalService"`, or a task), make `setup-backups` in the old data folder with a rule for LOCAL SERVICE, and add `LOCAL SERVICE:F` on `instance\secret_key` | The rule on `setup-backups` is gone (only Administrators and SYSTEM); after the conversion `icacls instance\secret_key` shows only inherited rules | |
 
 ---
 

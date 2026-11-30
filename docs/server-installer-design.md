@@ -147,7 +147,9 @@ files stay in `Server\legacy` for one release.
   copies are kept.*
 - *Downgrades are refused when setup starts. A conversion needs the user's yes (silent: `/CONVERT`). It keeps the
   data folder in place and only stops and disables the old tasks until the new service answers, so a rollback can
-  enable them again.*
+  enable them again. Setup converts only an old install an administrator made: an admin-owned `run-server.ps1` in a
+  safe folder, a scheduled task that runs as `LOCAL SERVICE`, and a data folder with `install-server.ps1`'s rules
+  (`Get-LegacyProblem`).*
 - *A non-SQLite database needs `/DBBACKUPDONE` for a conversion too. The free-space check covers the data copy only;
   Inno Setup checks the program disk itself.*
 - *`install-server.ps1` is marked deprecated and refuses to run once the `AiSignX` service exists.*
