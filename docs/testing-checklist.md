@@ -310,6 +310,15 @@ this section has been run yet.
 | R14 | Install again | Uses the kept data folder; no new setup link (admin exists); paired screens reconnect | |
 | R15 | `unins000.exe /VERYSILENT /PURGE` | The data folder is deleted too | |
 | R16 | Windows 10 1809 and Server 2022 | Same as R1 to R3 | |
+| R17 | Upgrade: build a setup with a higher `__version__`, run it over R1's install with a paired screen | `backups\pre-upgrade-<old>-<new>-...` appears; finish page says "upgraded"; `current` points at the new version; the screen reconnects; Apps list shows the new version | |
+| R18 | Upgrade again to a third version | Only the last two `versions\` folders remain; ffmpeg was not downloaded again (same pin) | |
+| R19 | Rollback: in a test build, make `service_entry` exit at once (or block the HTTPS port with another program after Preflight), then upgrade | Exit code 12; the old version runs and answers; `current` points back; the database is the pre-upgrade one; Apps list shows the old version | |
+| R20 | Run R1's setup (older version) over the newer install | Refused at the start, nothing changes | |
+| R21 | Convert: on a spare PC, install with `scripts\install-server.ps1` (plain HTTP, port 5000), pair a screen, then run the setup program | Asked to convert; data page skipped; ports 8443/5000 offered; finish page says converted; the screen keeps playing over http://...:5000; `AiSignX Server` task gone; old files in `Server\legacy`; `aisignx.env.converted-<date>` beside `config\` | |
+| R22 | Convert an install that has nginx (`setup-nginx.ps1`) | HTTPS port = nginx's port; the same certificate is served (fingerprint unchanged); no `AISIGNX_PROXY_HOPS` in `config\aisignx.env` | |
+| R23 | Conversion rollback: block the new HTTPS port with another program after the Ports page, then convert | Exit code 12; the `AiSignX` service is gone; the old task is enabled and the old server answers on its port | |
+| R24 | After a conversion, run `scripts\install-server.ps1` | It refuses (the `AiSignX` service exists) | |
+| R25 | Silent setup on a PC with an `install-server.ps1` install, without and with `/CONVERT` | Without: refused, nothing changes; with: converted | |
 
 ---
 

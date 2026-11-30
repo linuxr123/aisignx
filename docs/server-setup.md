@@ -4,12 +4,11 @@
 its own Python (the [server bundle](windows-bundle.md)), so nothing else has to be installed first.
 
 > **Status: built and signed, never installed.** The setup program compiles and is signed on the build PC, and the
-> scripts it runs pass the checks that need no administrator rights (`tools\windows-build\Test-SetupScripts.ps1`).
-> An actual install, upgrade or uninstall has **not** been run on any PC: that needs administrator rights and a
-> spare PC or VM. Treat everything below as the intended behaviour until it is ticked off in
-> [testing-checklist.md](testing-checklist.md) (section R). Upgrades with automatic rollback, converting an
-> `install-server.ps1` install and the one-click update are later steps (see
-> [server-installer-design.md](server-installer-design.md)).
+> scripts it runs pass the checks that need no administrator rights (`tools\windows-build\Test-SetupScripts.ps1`
+> and `Test-UpgradeHelpers.ps1`). An actual install, upgrade, rollback, conversion or uninstall has **not** been run
+> on any PC: that needs administrator rights and a spare PC or VM. Treat everything below as the intended
+> behaviour until it is ticked off in [testing-checklist.md](testing-checklist.md) (section R). The one-click
+> update is a later step (see [server-installer-design.md](server-installer-design.md)).
 
 ## Needs
 
@@ -67,11 +66,15 @@ AiSignX-Server-Setup-<version>.exe /VERYSILENT /SUPPRESSMSGBOXES /LOG="C:\Window
 | `/LANHTTP=restricted` or `full` | `full` lets screens use plain HTTP (Advanced; Secure cookies are then off) |
 | `/NOFFMPEG` | Do not download ffmpeg |
 | `/NOFIREWALL` | Add no firewall rules |
+| `/CONVERT` | Convert an install made by `install-server.ps1` (silent setup refuses to touch one without it) |
+| `/DBBACKUPDONE` | Upgrade or convert a server that uses a database server (`AISIGNX_DATABASE_URL`), which you backed up yourself |
 
 Exit codes: 0 done; Inno Setup's own non-zero codes 1 to 8 when setup stops before installing (a refused folder or
-port, a port in use, a service that would not stop); **10** the files are installed but setting up the service
-failed; **11** the service was set up but did not answer its health check within 120 seconds. The details are in
-the `/LOG` file and in `<data>\logs\setup\`.
+port, a port in use, a service that would not stop, a downgrade, an old install without `/CONVERT`); **10** the
+files are installed but setting up the service failed; **11** a new install's service did not answer its health
+check within 120 seconds; **12** an upgrade or conversion failed and was rolled back (the previous server runs
+again); **13** it failed and rolling back did not fully work either. The details are in the `/LOG` file and in
+`<data>\logs\setup\`.
 
 `setup.exe /HELP` should show Inno Setup's options followed by the AiSignX ones above (not tried: it may ask for
 administrator rights first).
@@ -97,6 +100,83 @@ Folder names may not contain any of `" % & | < > ^ ' # ! ; = `` ` `` $ * ?` or `
 5. **No Python runs as administrator.** The service itself, under its own account, brings the database up to
    date (Alembic), makes this server's own certificate authority and HTTPS certificate on first start, makes the
    setup link and serves (`python.exe -I -m aisignx.service_entry`).
+
+## Upgrade
+
+Run the setup program of the newer version on the server PC (silent works too). It keeps the install folder, the
+data folder, the ports and the options. Then:
+
+1. **A downgrade is refused** when setup starts: an older setup over a newer install changes nothing.
+2. A server that uses a database server (`AISIGNX_DATABASE_URL` other than SQLite) is refused unless you back it up
+   yourself and pass `/DBBACKUPDONE`: setup can copy and roll back only the built-in SQLite database.
+3. Setup stops the service and **copies** `<data>\instance` (the database, the secret key, `command_key`) and
+   `config\aisignx.env` into `<data>\backups\pre-upgrade-<from>-<to>-<time>\`, after checking there is room for it.
+   If the copy fails, nothing is changed and the old version starts again.
+4. The new version goes to `versions\<new>`. ffmpeg is kept from the old version when it is the same pinned build
+   (no download); otherwise it is downloaded as on a new install.
+5. The `current` junction is switched to the new version and the service is started. The service migrates the
+   database itself, under its own account. Setup waits up to 180 seconds for `/healthz` on **both** ports: plain
+   HTTP and HTTPS (`https://127.0.0.1:<HTTPS port>/healthz`; the server's own certificate is not checked for this
+   loopback test).
+6. **If anything fails** after the copy (the files, the service, the health check), setup rolls back: it stops the
+   service, puts the copy of `instance\` and `aisignx.env` back (the new version may already have migrated the
+   database), switches `current` back to the old version and starts it, and waits for it to answer. The finish page
+   (and exit code 12) says what failed; the Apps list and `HKLM\SOFTWARE\AiSignX\Server` show the old version
+   again. If rolling back fails too (exit code 13), the message says which step; the copy is still in
+   `<data>\backups`.
+7. After a good start, setup keeps **the last two versions** (the new one and the one it replaced) and deletes older
+   `versions\` folders, and keeps the newest three `pre-upgrade-...` / `pre-convert-...` copies.
+
+The `pre-upgrade-...` copy is a plain file copy, not an AiSignX backup archive: making an archive needs Python, and
+setup never runs Python as administrator. The server's own daily backups (**Backups**) are unaffected. To put a copy
+back by hand: stop the service, replace the contents of `<data>\instance` with the copy's `instance`, and start it.
+
+Running the same version's setup again is a **repair**: the same copy and rollback, without a version change.
+
+Changing the data folder during an upgrade or conversion is refused (`/DATADIR=` is for new installs).
+
+## Converting an install-server.ps1 install
+
+`scripts\install-server.ps1` is **deprecated**. When setup starts on a PC with an install made by that script
+(`C:\Program Files\AiSignX\run-server.ps1`, or wherever the **AiSignX Server** scheduled task points) and no
+`AiSignX` service, it asks whether to convert it (silent: `/CONVERT` is required). **No** stops setup with nothing
+changed. A conversion:
+
+1. reads the old install from its `run-server.ps1`: the program folder, the data folder (`aisignx.env`'s folder,
+   usually `C:\ProgramData\AiSignX`), the HTTP port, and nginx's HTTPS port if `setup-nginx.ps1` put nginx in
+   front;
+2. keeps **the same data folder** (the data folder page is skipped) and suggests **the same ports**: the old HTTP
+   port, and for HTTPS the old built-in HTTPS port, else nginx's port, else 8443;
+3. disables and stops the old scheduled tasks (**AiSignX Server** and nginx's), ends the old Python and nginx, and
+   **copies** `instance\`, `tls\` and the old `aisignx.env` into `<data>\backups\pre-convert-<version>-<time>\`;
+4. writes `<data>\config\aisignx.env` from the old `aisignx.env`: every `AISIGNX_*` setting is kept (the secret
+   key, mail, limits...), except:
+   - the folder settings, which must point at the usual folders in the data folder (setup refuses a conversion
+     when, for example, `AISIGNX_UPLOAD_DIR` points elsewhere: move that data first);
+   - `AISIGNX_FFMPEG` / `AISIGNX_FFPROBE`: setup brings its own ffmpeg;
+   - with nginx: `AISIGNX_PROXY_HOPS` / `AISIGNX_TRUSTED_PROXIES` (nginx is no longer in front);
+   - `AISIGNX_LAN_HTTP`: kept if the old file had it; else `full` when the old server had no HTTPS at all (screens
+     were paired over plain HTTP, so it stays fully open), `restricted` when it had built-in HTTPS or nginx;
+5. installs the service as on a new install (the database, uploads, `tls\` and everything else stay where they
+   are; the service migrates the database), sets the permissions (the old `LOCAL SERVICE` rights on the data folder
+   go), and waits for `/healthz` on both ports;
+6. **only after the new service answers:** removes the old scheduled tasks and the old firewall rules ("AiSignX
+   server", "AiSignX nginx HTTPS", "AiSignX nginx HTTP"), moves the old program files (`app`, `app.prev`, `venv`,
+   `tools`, `run-server.ps1`, `setup-link.ps1`) to `<install>\legacy` (kept for one release; delete it when you are
+   happy; the uninstaller removes it), and renames the old `aisignx.env` to `aisignx.env.converted-<date>`. The
+   `Agent` folder beside them is never touched.
+
+**If the new service does not answer**, setup removes the new service and its firewall rules, puts the copy of
+`instance\` and `tls\` back, gives `LOCAL SERVICE` its old rights on the data folder, enables and starts the old
+scheduled tasks again, and waits for the old server on its port (exit code 12). If setup is cancelled or fails after
+it stopped the old server but before this step, it starts the old server again when it exits.
+
+The old data is never deleted by a conversion. With nginx, the server serves HTTPS itself with the certificate nginx
+used (`tls\server.crt`, which it keeps because its CA did not issue it), so pinned screens keep working; nginx's
+files stay in `<data>\nginx` and its plain-HTTP redirect (port 80) is gone.
+
+After a conversion, `install-server.ps1` refuses to run on that PC (its `-Uninstall -Purge` would delete the data
+the service now uses).
 
 ## The service
 
@@ -174,7 +254,8 @@ service or to `python.exe` behind the WinSW wrapper and the junction has not bee
 ## Uninstall
 
 **Settings > Apps > AiSignX Server > Uninstall** (or `<install>\uninstall\unins000.exe`). It stops and removes the
-service, removes the firewall rules and deletes the program folder. It then asks **Keep the AiSignX data
+service, removes the firewall rules and deletes the program folder (with `legacy\`, the old program files a
+conversion kept). It then asks **Keep the AiSignX data
 folder?**: **Yes** (the default) keeps the database, media, certificates, backups and logs, so a later install
 uses them again and paired screens keep trusting the server; **No** deletes the folder for good. The parent
 `C:\Program Files\AiSignX` folder and the Windows agent in it are never touched.
@@ -214,7 +295,11 @@ powershell -ExecutionPolicy Bypass -File tools\windows-build\Build-ServerSetup.p
 `tools\windows-build\Test-SetupScripts.ps1` checks the setup scripts without administrator rights: they parse,
 the service SID matches `sc showsid AiSignX`, the service XML fills in, unsafe paths are refused, the settings
 file keeps other lines, the setup links are read from a service log, ffmpeg unpacks from the cached zip,
-`Set-ServerAccess.ps1 -DryRun` and the port check run.
+`Set-ServerAccess.ps1 -DryRun` and the port check run. It then runs `Test-UpgradeHelpers.ps1`: version order and
+the downgrade check, which version folders are deleted, reading an old install's `run-server.ps1` (and a check
+that `install-server.ps1` still writes the lines it reads), turning the old `aisignx.env` into the new settings,
+the data copy and putting it back (never through a junction), the loopback health probe, and
+`Get-InstallState.ps1` against a fake old install and a fake installed version (in a temporary `HKCU` key).
 
 ## Not tested yet
 
@@ -222,4 +307,8 @@ Everything that needs administrator rights: the install itself, the virtual acco
 privileges, the permissions, the firewall rules, the service start, the finish page and its link, a silent
 install, the uninstall (including `/PURGE`, which depends on Inno passing it to the uninstaller's second
 phase), reinstalling over a running server, headless Edge for web page screenshots under the virtual account,
-and Secure cookies on `http://localhost`. See section R of [testing-checklist.md](testing-checklist.md).
+and Secure cookies on `http://localhost`. Also every part of an upgrade, a rollback and a conversion that changes
+the system: stopping and starting the service and the old scheduled tasks, the junction switch, the HTTPS health
+check against the real server, putting the data copy back, the old `LOCAL SERVICE` rights after a failed
+conversion, and moving the old program files. Only the helper logic is unit-tested. See section R of
+[testing-checklist.md](testing-checklist.md).

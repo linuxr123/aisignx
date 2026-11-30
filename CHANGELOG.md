@@ -44,6 +44,36 @@ Done since the last plan: the device agent and watchdog, signed commands, the Wi
 ### Fixed 2026-11-14
 - Videos whose MP4 index is at the end of the file (e.g. "sample-10s") stalled on Android and Windows. Uploads are now rewritten with the index at the front (lossless), and the existing file was fixed.
 
+## Unreleased: server setup upgrades with rollback, and converting an install-server.ps1 install (installer plan steps 15-16)
+
+Built, compiled and signed on the build PC only. No upgrade, rollback or conversion has been run: they need
+administrator rights and a spare PC. Only the helper logic is unit-tested (`Test-UpgradeHelpers.ps1`). See
+[docs/server-setup.md](docs/server-setup.md) and section R of the test checklist.
+
+### Added
+- **Upgrade with rollback.** A newer setup over an install stops the service, copies the database folder
+  (`instance\`) and the settings into `<data>\backups\pre-upgrade-<from>-<to>-<time>`, switches the `current`
+  junction and starts the new version, which migrates the database itself. Setup waits for `/healthz` over plain
+  HTTP and HTTPS. If anything fails, it puts the copy back, switches back and starts the old version (exit code 12;
+  13 if that fails too).
+- The last two versions are kept and older ones are deleted. The newest three data copies are kept.
+- **A downgrade is refused** before anything changes.
+- A server with a database server (not SQLite) is upgraded only with `/DBBACKUPDONE`.
+- An upgrade keeps the old version's ffmpeg when it is the same pinned build, so there is no new download.
+- **Converting an install made by `install-server.ps1`.** Setup finds it and asks (silent: `/CONVERT`). It keeps the
+  data folder and the ports. It moves the `AISIGNX_*` settings to `config\aisignx.env`, and adopts nginx's HTTPS
+  port and certificate. The old scheduled tasks and firewall rules are removed only after the new service answers.
+  The old program files move to `<install>\legacy`. If the new service does not answer, setup puts the old server
+  back. The old data is never deleted.
+- **`tools\windows-build\Test-UpgradeHelpers.ps1`**, also run by `Test-SetupScripts.ps1`.
+
+### Changed
+- **`scripts\install-server.ps1` is deprecated.** It still works for one more release. It now refuses to run when
+  the setup program's `AiSignX` service exists, because its `-Uninstall -Purge` would delete the data that service
+  uses.
+- The health check after an install now also checks HTTPS.
+- An upgrade can no longer move the data folder (`/DATADIR=` is for new installs).
+
 ## Unreleased: Windows server setup program (installer plan steps 12-14)
 
 Built and signed on the build PC only. It has never been installed: an install needs administrator rights, and

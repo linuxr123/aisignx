@@ -5,12 +5,14 @@ Three ways, from easiest to most manual:
 | You have | Use | Starts with the computer |
 |---|---|---|
 | Docker (any system) | [docs/docker.md](docker.md) | Yes (`--restart unless-stopped`) |
-| Windows 10/11 or Windows Server | `scripts\install-server.ps1` | Yes (Scheduled Task) |
+| Windows 10/11 or Windows Server | `scripts\install-server.ps1` (**deprecated**) | Yes (Scheduled Task) |
 | Linux with systemd (Debian, Ubuntu, Fedora, ...) | `scripts/install-server.sh` | Yes (systemd service) |
 
-Coming next on Windows: a signed setup program, `AiSignX-Server-Setup-<version>.exe`, that brings its own Python and
-runs the server as a Windows service under its own account. It is built but has not been tried on a real install;
-see [server-setup.md](server-setup.md).
+On Windows, `scripts\install-server.ps1` is **deprecated**. It is replaced by the signed setup program
+`AiSignX-Server-Setup-<version>.exe`, which brings its own Python, runs the server as a Windows service under its own
+account, upgrades with automatic rollback, and converts an install made by `install-server.ps1` (same data folder and
+ports). The script keeps working for one more release and is then kept for development only. The setup program is
+built but has not been tried on a real install yet; see [server-setup.md](server-setup.md).
 
 macOS is not supported. `install-server.sh` still contains a launchd branch from earlier work; it is not
 maintained or tested, and these docs do not cover it.
@@ -44,6 +46,9 @@ Only run a command like this if you trust the source: read the script first (it 
 These scripts have only been syntax-checked; a clean-machine run is still to do.
 
 ## Windows
+
+> **Deprecated.** Prefer the setup program ([server-setup.md](server-setup.md)); running it later converts an install
+> made here. `install-server.ps1` refuses to run once the setup program's `AiSignX` service exists.
 
 1. Get the AiSignX folder (download and unzip it, or clone the repository).
 2. Open **PowerShell** in that folder and run:

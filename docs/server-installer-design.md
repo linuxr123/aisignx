@@ -1,8 +1,9 @@
 # Server installer for Windows: design
 
 Status: **partly built.** This is the plan for a signed one-click setup program for the AiSignX server on Windows and for
-the one-click server update. Steps 1 to 14 are built (the setup program compiles and is signed; see
-[server-setup.md](server-setup.md)), but nothing here has been installed on a real PC yet. Docker stays the route for Linux.
+the one-click server update. Steps 1 to 16 are built (the setup program compiles and is signed, and upgrades with
+rollback and converts an `install-server.ps1` install; see [server-setup.md](server-setup.md)), but nothing here has
+been installed on a real PC yet. Docker stays the route for Linux.
 
 ## Decided by the owner (2026-11-28)
 
@@ -122,6 +123,21 @@ An install made with `install-server.ps1` is converted: its port is kept in full
 and port are adopted for HTTPS (so pinned screens keep working), the old tasks and firewall rules are removed, and the old
 files stay in `Server\legacy` for one release.
 
+*Built (steps 15 and 16, 2026-11-29; never run as administrator):*
+- *`server-setup\ServerSetup.Upgrade.ps1` (helpers), `Install-Server.ps1` (modes fresh, upgrade, repair, convert),
+  `Get-InstallState.ps1` (read when setup starts) and `Preflight.ps1`.*
+- *The data copy is a file copy of `instance\` and `config\aisignx.env` (conversion: `instance\`, `tls\` and the old
+  `aisignx.env`). It is not the server's own `flask backup create`, because that would run Python as admin.*
+- *Health is checked on both ports, HTTPS included. A failed check rolls back, as above.*
+- *"Two older versions are kept" became the last two versions (the new one and the one it replaced). Three data
+  copies are kept.*
+- *Downgrades are refused when setup starts. A conversion needs the user's yes (silent: `/CONVERT`). It keeps the
+  data folder in place and only stops and disables the old tasks until the new service answers, so a rollback can
+  enable them again.*
+- *A non-SQLite database needs `/DBBACKUPDONE` for a conversion too. The free-space check covers the data copy only;
+  Inno Setup checks the program disk itself.*
+- *`install-server.ps1` is marked deprecated and refuses to run once the `AiSignX` service exists.*
+
 ## One-click update
 
 A demand-start service `AiSignX Updater` (LocalSystem) that only the `AiSignX` account may start, with no arguments and no
@@ -162,8 +178,8 @@ shown only when a release key is built in and the helper exists.
 | 21 | Docs and testing checklist | 0.75 |
 | 22 | Owner trials on clean PCs (Windows 10 and 11, Server 2022, the Galaxy Tab and the Shield) | 1.5 |
 
-About 22 working days in all. Steps 1 to 14 are built (see CHANGELOG); 8b to 8d and 12 to 14 are unit-tested or
-build-tested only, and steps 12 to 14 have never run as administrator. The step 7 soak test passed, so
+About 22 working days in all. Steps 1 to 16 are built (see CHANGELOG); 8b to 8d and 12 to 16 are unit-tested or
+build-tested only, and steps 12 to 16 have never run as administrator. The step 7 soak test passed, so
 cheroot replaced waitress (waitress stays one release as `serve --server waitress`). Steps 6 to 8d give HTTPS out of the box on any
 install, before the setup program exists.
 

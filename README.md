@@ -73,11 +73,12 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
 **To run the server as a service that starts with the computer** (Windows, or Linux with systemd), use
-`scripts\install-server.ps1` or `sudo ./scripts/install-server.sh`; see
+`scripts\install-server.ps1` (deprecated on Windows, see below) or `sudo ./scripts/install-server.sh`; see
 [docs/installing-the-server.md](docs/installing-the-server.md). The scripts above set up a development copy.
 The service installers have only been partly tested (see the checklist).
-A signed Windows setup program (`AiSignX-Server-Setup-<version>.exe`, with its own Python, HTTPS by default and a
-service under its own account) is built but has not been tried on a real install yet; see
+On Windows the signed setup program (`AiSignX-Server-Setup-<version>.exe`, with its own Python, HTTPS by default, a
+service under its own account, upgrades with automatic rollback, and conversion of an `install-server.ps1` install)
+replaces `install-server.ps1`. It is built but has not been tried on a real install yet; see
 [docs/server-setup.md](docs/server-setup.md).
 
 Add `-Yes` (Windows) or `-y` (Linux) to install without asking. The scripts are safe to
@@ -294,7 +295,7 @@ changing server code. Manual tests that need a screen or a device are in
 | File | What it covers |
 |---|---|
 | [docs/installing-the-server.md](docs/installing-the-server.md) | Install the server: the service installers, the dev scripts, by hand |
-| [docs/server-setup.md](docs/server-setup.md) | The Windows server setup program (signed .exe, service, silent options); built, not yet tried on a real install |
+| [docs/server-setup.md](docs/server-setup.md) | The Windows server setup program (signed .exe, service, silent options, upgrade and rollback, converting an `install-server.ps1` install); built, not yet tried on a real install |
 | [docs/windows-bundle.md](docs/windows-bundle.md) | The self-contained Windows server bundle the setup program installs |
 | [docs/deployment.md](docs/deployment.md) | Running for real: settings, data folders, start-up, plugin hosts, kiosk browser |
 | [docs/https.md](docs/https.md) | HTTPS and reverse proxies |
